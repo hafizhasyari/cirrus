@@ -1,0 +1,64 @@
+# Weekly dependency-update PRs, one grouped PR per ecosystem to keep the
+# noise manageable. Complements ci.yml's audit gate (npm audit /
+# govulncheck), which catches a newly-published advisory against what's
+# already locked — this is what proposes the actual bump.
+
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/backend", "/frontend"]
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directories:
+      - /backend/collectors/internal-kit
+      - /backend/collectors/aws
+      - /backend/collectors/gcp
+      - /backend/collectors/alibaba
+      - /backend/collectors/oci
+      - /backend/collectors/biznet
+    schedule:
+      interval: weekly
+    groups:
+      gomod:
+        patterns: ["*"]
+
+  # Dockerfile base images (node/nginx/golang/distroless).
+  - package-ecosystem: docker
+    directories:
+      - /frontend
+      - /backend/bff
+      - /backend/auth
+      - /backend/rbac
+      - /backend/aggregator
+      - /backend/collectors/aws
+      - /backend/collectors/gcp
+      - /backend/collectors/alibaba
+      - /backend/collectors/oci
+      - /backend/collectors/biznet
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
+
+  # docker-compose.yml's pinned infra images (vault/postgres/redis/prometheus/alpine).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker-compose:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
