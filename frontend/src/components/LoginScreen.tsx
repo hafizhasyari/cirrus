@@ -22,14 +22,15 @@ const DEFAULT_AUTH_ERROR_MESSAGE = 'Login failed. Please try again.';
 export function LoginRouteComponent() {
   const app = useApp();
   const { showToast } = app;
-  const { authError } = useSearch({ from: '/' });
+  const { authError, ref } = useSearch({ from: '/' });
   const navigate = useNavigate({ from: '/' });
 
   useEffect(() => {
     if (!authError) return;
-    showToast(AUTH_ERROR_MESSAGES[authError] ?? DEFAULT_AUTH_ERROR_MESSAGE, 'error');
+    const message = AUTH_ERROR_MESSAGES[authError] ?? DEFAULT_AUTH_ERROR_MESSAGE;
+    showToast(ref ? `${message} (Ref: ${ref})` : message, 'error');
     navigate({ to: '/', search: {}, replace: true });
-  }, [authError, showToast, navigate]);
+  }, [authError, ref, showToast, navigate]);
 
   return <LoginScreen theme={app.theme} setTheme={app.setTheme} onContinue={app.goToInventoryFromLogin} />;
 }

@@ -39,6 +39,12 @@ export async function buildApp(): Promise<FastifyInstance> {
     requestIdHeader: 'x-request-id',
   });
 
+  // Echoed back so a failed request's id can be shown to the user as a
+  // "Ref" and matched to these logs (see also oidc/errorRedirect.ts).
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('x-request-id', req.id);
+  });
+
   app.setErrorHandler((err: FastifyError, req, reply) => {
     // A ZodError from a route's schema.parse() has no err.statusCode at
     // all, so without this check it falls into the >=500 branch below —

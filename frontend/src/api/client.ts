@@ -12,12 +12,22 @@ import type {
 export class ApiError extends Error {
   status: number;
   code: string;
+  /** Short prefix of the response's X-Request-Id — shown to the user as
+   * "Ref" so a screenshot maps to the backend log line (grep the prefix). */
+  ref?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, ref?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.ref = ref;
   }
+}
+
+async function apiErrorFrom(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => null);
+  const ref = res.headers.get('x-request-id')?.slice(0, 8) || undefined;
+  return new ApiError(res.status, body?.error?.code ?? 'UNKNOWN', body?.error?.message ?? res.statusText, ref);
 }
 
 // Double-submit CSRF cookie set alongside the session cookie by auth's
@@ -44,10 +54,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const res = await fetch(path, { ...init, credentials: 'same-origin', headers });
 
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new ApiError(res.status, body?.error?.code ?? 'UNKNOWN', body?.error?.message ?? res.statusText);
-  }
+  if (!res.ok) throw await apiErrorFrom(res);
 
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -73,10 +80,7 @@ async function streamVms(
     headers: csrfToken ? { 'x-csrf-token': csrfToken } : undefined,
     signal,
   });
-  if (!res.ok || !res.body) {
-    const body = await res.json().catch(() => null);
-    throw new ApiError(res.status, body?.error?.code ?? 'UNKNOWN', body?.error?.message ?? res.statusText);
-  }
+  if (!res.ok || !res.body) throw await apiErrorFrom(res);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

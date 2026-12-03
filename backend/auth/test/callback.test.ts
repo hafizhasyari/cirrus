@@ -31,6 +31,15 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn());
 });
 
+/** Asserts a redirect back to the SPA carrying `authError=<code>` plus the
+ * `ref` (request-id prefix) the login toast shows to the user. */
+function expectAuthErrorRedirect(location: string | undefined, code: string, requestId: string) {
+  const url = new URL(location ?? '');
+  expect(`${url.origin}${url.pathname}`).toBe('http://localhost:5173/');
+  expect(url.searchParams.get('authError')).toBe(code);
+  expect(url.searchParams.get('ref')).toBe(requestId.slice(0, 8));
+}
+
 /** Drives a real /login request to get a validly-signed `auth_flow` cookie —
  * simpler and more realistic than hand-rolling fastify-cookie's signing. */
 async function getFlowCookie(): Promise<string> {
@@ -70,10 +79,16 @@ describe('GET /callback', () => {
   });
 
   it('redirects with authError=INVALID_FLOW when there is no auth_flow cookie', async () => {
-    const res = await app.inject({ method: 'GET', url: '/callback?code=fake-code&state=fake-state-nonce' });
+    const requestId = '0123456789abcdef0123456789abcdef';
+    const res = await app.inject({
+      method: 'GET',
+      url: '/callback?code=fake-code&state=fake-state-nonce',
+      headers: { 'x-request-id': requestId },
+    });
 
     expect(res.statusCode).toBe(302);
-    expect(res.headers.location).toBe('http://localhost:5173/?authError=INVALID_FLOW');
+    expectAuthErrorRedirect(res.headers.location, 'INVALID_FLOW', requestId);
+    expect(res.headers['x-request-id']).toBe(requestId);
   });
 
   it('redirects with authError=NOT_INVITED when RBAC reports the user was never invited', async () => {
@@ -83,13 +98,15 @@ describe('GET /callback', () => {
     } as never);
     vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 404 }));
 
+    const requestId = 'fedcba9876543210fedcba9876543210';
     const res = await app.inject({
       method: 'GET',
       url: '/callback?code=fake-code&state=fake-state-nonce',
       cookies: { auth_flow: flowCookie },
+      headers: { 'x-request-id': requestId },
     });
 
     expect(res.statusCode).toBe(302);
-    expect(res.headers.location).toBe('http://localhost:5173/?authError=NOT_INVITED');
+    expectAuthErrorRedirect(res.headers.location, 'NOT_INVITED', requestId);
   });
 });

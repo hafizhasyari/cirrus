@@ -32,10 +32,13 @@ async function relay(req: FastifyRequest, reply: FastifyReply, path: '/vms' | '/
   // heartbeat pings) are exactly what Nagle-style coalescing affects —
   // disable it so each relayed write hits the wire promptly.
   reply.raw.socket?.setNoDelay(true);
+  // Hijacked, so headers set on `reply` (incl. server.ts's x-request-id)
+  // never reach the wire — repeat it here by hand.
   reply.raw.writeHead(200, {
     'Content-Type': 'application/x-ndjson',
     'Cache-Control': 'no-cache',
     'X-Accel-Buffering': 'no',
+    'X-Request-Id': req.id,
   });
 
   try {

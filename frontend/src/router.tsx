@@ -17,6 +17,7 @@ export const loginRoute = createRoute({
   path: '/',
   validateSearch: (search: Record<string, unknown>) => ({
     authError: typeof search.authError === 'string' ? search.authError : undefined,
+    ref: typeof search.ref === 'string' ? search.ref : undefined,
   }),
   beforeLoad: ({ context }) => {
     if (context.app.currentUser) throw redirect({ to: '/inventory' });

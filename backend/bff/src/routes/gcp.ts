@@ -6,7 +6,7 @@ export async function registerGcpRoutes(app: FastifyInstance) {
   app.get('/api/gcp/jwks', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
 
-    const upstream = await fetch(new URL('/.well-known/jwks.json', env.authUrl));
+    const upstream = await fetch(new URL('/.well-known/jwks.json', env.authUrl), { headers: { 'x-request-id': req.id } });
     if (!upstream.ok) {
       reply.code(502).send({ error: { code: 'UPSTREAM_ERROR', message: 'failed to fetch JWKS from Auth Service' } });
       return;

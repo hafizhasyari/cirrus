@@ -66,7 +66,17 @@ function useLatestRef<T>(value: T) {
 }
 
 function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof ApiError && err.message ? err.message : fallback;
+  const message = err instanceof ApiError && err.message ? err.message : fallback;
+  return withRef(message, err);
+}
+
+/** Appends the request's Ref to messages for unexpected failures (5xx or an
+ * unrecognized response) — the ones a user would need to report. Expected
+ * domain errors (e.g. "a user with this email already exists") don't need it. */
+function withRef(message: string, err: unknown): string {
+  if (!(err instanceof ApiError) || !err.ref) return message;
+  if (err.status < 500 && err.code !== 'UNKNOWN') return message;
+  return `${message} (Ref: ${err.ref})`;
 }
 
 /** Drops `key` from a field-errors map if present, returning the same
@@ -185,7 +195,9 @@ export function useCirrusApp() {
   const showToast = useCallback((message: string, variant?: 'success' | 'error') => {
     clearTimeout(toastTimer.current);
     setToast({ message, variant });
-    toastTimer.current = setTimeout(() => setToast(null), 3200);
+    // Errors linger longer — they may carry a Ref the user needs time to
+    // read or screenshot.
+    toastTimer.current = setTimeout(() => setToast(null), variant === 'error' ? 7000 : 3200);
   }, []);
 
   // --- Session bootstrap: is there already a valid cookie? ---------------

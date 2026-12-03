@@ -25,7 +25,11 @@ export function Toast({ toast }: { toast: ToastData }) {
   const isError = content.variant === 'error';
 
   return (
-    <div className={`toast toast-${phase}`} style={isError ? { borderColor: '#ef4444' } : undefined}>
+    <div
+      className={`toast toast-${phase}`}
+      role={isError ? 'alert' : 'status'}
+      style={isError ? { borderColor: '#ef4444' } : undefined}
+    >
       {isError ? (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5">
           <circle cx="12" cy="12" r="10" opacity="0.25" />

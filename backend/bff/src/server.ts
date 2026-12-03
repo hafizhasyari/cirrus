@@ -43,8 +43,11 @@ const app = Fastify({
   requestIdHeader: 'x-request-id',
 });
 
-app.addHook('onRequest', async (req) => {
+// Echoed back on every response so the frontend can show it as an error's
+// "Ref" — a user's screenshot then maps straight to this request's log lines.
+app.addHook('onRequest', async (req, reply) => {
   requestIdStorage.enterWith(req.id);
+  reply.header('x-request-id', req.id);
 });
 
 app.setErrorHandler((err: FastifyError, req, reply) => {
