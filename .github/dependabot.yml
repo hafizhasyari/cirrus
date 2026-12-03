@@ -12,6 +12,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # Tracks the Node runtime major (node:<N>-alpine), which is bumped by
+      # hand — see the docker ecosystem below.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gomod
     directories:
@@ -45,6 +50,13 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+    ignore:
+      # Dependabot can't tell an LTS Node release (even majors) from an
+      # odd-numbered one that goes end-of-life within months — it once
+      # proposed node:25 (already EOL). Node majors are bumped by hand to the
+      # current Active LTS, together with ci.yml's node-version.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
 
   # docker-compose.yml's pinned infra images (vault/postgres/redis/prometheus/alpine).
   - package-ecosystem: docker-compose
@@ -54,6 +66,16 @@ updates:
     groups:
       docker-compose:
         patterns: ["*"]
+    ignore:
+      # Data-bearing images: a major bump needs a manual migration (Postgres
+      # data dirs aren't compatible across majors — see CLAUDE.md's "Postgres
+      # major upgrades" note), so a plain tag bump would break startup.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "hashicorp/vault"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
