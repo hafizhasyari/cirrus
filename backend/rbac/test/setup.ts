@@ -21,7 +21,7 @@ export interface Infra {
 /**
  * Starts disposable Postgres + Vault (dev mode) containers matching the same
  * images `docker-compose.yml` uses in production (postgres:17-alpine,
- * hashicorp/vault:2.0.4), points this process's env vars at them, runs the
+ * hashicorp/vault:2.2.2), points this process's env vars at them, runs the
  * real migrations, and returns the containers for teardown. Deliberately
  * never touches the real running `docker-compose.yml` stack — see
  * CLAUDE.md/TODO.md's testing notes on why automated tests must use
@@ -39,7 +39,7 @@ export async function startInfra(): Promise<Infra> {
   // entrypoint/unseal dance needed, unlike the production vault/entrypoint.sh
   // this repo uses for real deploys (KV v2 is already mounted at `secret/`
   // by default in dev mode).
-  const vault = await new GenericContainer('hashicorp/vault:2.0.4')
+  const vault = await new GenericContainer('hashicorp/vault:2.2.2')
     .withEnvironment({ VAULT_DEV_ROOT_TOKEN_ID: TEST_VAULT_TOKEN, VAULT_DEV_LISTEN_ADDRESS: '0.0.0.0:8200' })
     .withExposedPorts(8200)
     .withWaitStrategy(Wait.forLogMessage(/Development mode should NOT be used in production/))

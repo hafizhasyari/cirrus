@@ -199,7 +199,7 @@ Docker Compose (`docker-compose.yml` at repo root) is both the local dev and the
 |---|---|---|---|
 | postgres | `postgres:17-alpine` | 5432 (dev only) | — |
 | redis | `redis:8-alpine` | 6379 (dev only) | — |
-| vault | `hashicorp/vault:2.0.4` + custom entrypoint | 8200 (dev only) | — |
+| vault | `hashicorp/vault:2.2.2` + custom entrypoint | 8200 (dev only) | — |
 | rbac | `./backend`, `rbac/Dockerfile` | 4001 | postgres, vault (healthy) |
 | auth | `./backend`, `auth/Dockerfile` | 4000 | rbac (healthy) |
 | collector-aws/gcp/alibaba/oci/biznet | `./backend/collectors`, per-provider Dockerfile | 5001–5005 | rbac (healthy; gcp also: auth healthy) |

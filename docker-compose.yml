@@ -95,7 +95,7 @@ services:
   # invoked as `vault ...` — our command is `sh /vault/entrypoint.sh`, so that
   # logic never fires. Chown it here instead, once, before vault starts.
   vault-init-permissions:
-    image: hashicorp/vault:2.0.4
+    image: hashicorp/vault:2.2.2
     user: root
     entrypoint: ["chown", "-R", "100:1000", "/vault/init"]
     logging: *default-logging
@@ -116,7 +116,7 @@ services:
         target: /vault/logs
 
   vault:
-    image: hashicorp/vault:2.0.4
+    image: hashicorp/vault:2.2.2
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -537,7 +537,7 @@ services:
   # postgres/redis/vault, since this is an admin observability tool, not
   # something meant to be Traefik-routed or publicly reachable.
   prometheus:
-    image: prom/prometheus:v3.7.3
+    image: prom/prometheus:v3.16.0
     restart: unless-stopped
     logging: *default-logging
     deploy:
