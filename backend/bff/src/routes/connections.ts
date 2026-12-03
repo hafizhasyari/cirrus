@@ -6,6 +6,7 @@ import {
   listConnections,
   testConnection,
   updateConnection,
+  relayRbacResponse,
 } from '../clients/rbacClient.js';
 import { requireAdmin, requireAuth } from '../middleware/requireRole.js';
 
@@ -27,30 +28,21 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
 
   app.post('/api/connections', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const res = await createConnection(req.body, req.user!.id);
-    reply.code(res.status);
-    return res.json();
+    return relayRbacResponse(reply, await createConnection(req.body, req.user!.id));
   });
 
   app.patch<{ Params: { id: string } }>('/api/connections/:id', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const res = await updateConnection(req.params.id, req.body, req.user!.id);
-    reply.code(res.status);
-    return res.json();
+    return relayRbacResponse(reply, await updateConnection(req.params.id, req.body, req.user!.id));
   });
 
   app.delete<{ Params: { id: string } }>('/api/connections/:id', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const res = await deleteConnection(req.params.id, req.user!.id);
-    reply.code(res.status);
-    if (res.status === 204) return;
-    return res.json();
+    return relayRbacResponse(reply, await deleteConnection(req.params.id, req.user!.id));
   });
 
   app.post<{ Params: { id: string } }>('/api/connections/:id/test', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const res = await testConnection(req.params.id, req.body, req.user!.id);
-    reply.code(res.status);
-    return res.json();
+    return relayRbacResponse(reply, await testConnection(req.params.id, req.body, req.user!.id));
   });
 }

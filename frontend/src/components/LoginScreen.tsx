@@ -21,6 +21,7 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   NOT_INVITED: 'This Microsoft account has not been invited to Cirrus. Contact an Admin for access.',
   MISSING_CLAIMS: "Microsoft didn't return the account details Cirrus needs. Contact an Admin.",
   RBAC_UNAVAILABLE: 'Cirrus is temporarily unavailable. Try again in a moment.',
+  SERVICE_UNAVAILABLE: "Cirrus's sign-in service is temporarily unavailable. Try again in a moment.",
   RATE_LIMITED: 'Too many sign-in attempts. Wait a few minutes and try again.',
   LOGIN_FAILED: "Sign-in couldn't be completed. Try again; if it keeps happening, contact an Admin.",
   BAD_REQUEST: 'Dev login needs an email address (?email=...).',

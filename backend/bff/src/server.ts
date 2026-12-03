@@ -7,6 +7,7 @@ import Fastify, { type FastifyError } from 'fastify';
 import { env } from './env.js';
 import { httpRequestDurationSeconds, httpRequestsTotal, register } from './lib/metrics.js';
 import { requestIdStorage } from './lib/requestContext.js';
+import { UPSTREAM_PUBLIC_MESSAGES, UpstreamError } from './lib/upstreamError.js';
 import { registerCsrfProtection } from './plugins/csrf.js';
 import { registerSessionMiddleware } from './plugins/session.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -52,12 +53,50 @@ app.addHook('onRequest', async (req, reply) => {
 
 app.setErrorHandler((err: FastifyError, req, reply) => {
   const status = err.statusCode ?? 500;
+
+  // /auth/login, /auth/callback, /auth/dev-login are top-level browser
+  // navigations proxied to auth — if auth itself is down (reply-from's
+  // 502/503/504), land the user back on the login screen with a toast
+  // rather than raw JSON rendered as text in their tab.
+  if (status >= 500 && req.method === 'GET' && req.url.startsWith('/auth/') && req.url !== '/auth/me') {
+    req.log.error({ err }, 'auth service unavailable for a login navigation');
+    reply.redirect(`/?authError=SERVICE_UNAVAILABLE&ref=${encodeURIComponent(req.id.slice(0, 8))}`);
+    return;
+  }
+
+  if (err instanceof UpstreamError) {
+    req.log.error({ err }, 'upstream service failure');
+    reply.status(err.statusCode).send({ error: { code: err.code, message: UPSTREAM_PUBLIC_MESSAGES[err.code] } });
+    return;
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    // e.g. @fastify/reply-from failing to reach auth on a proxied route.
+    req.log.error({ err }, 'upstream service failure');
+    const code = status === 504 ? 'UPSTREAM_TIMEOUT' : status === 503 ? 'SERVICE_UNAVAILABLE' : 'UPSTREAM_ERROR';
+    reply.status(status).send({ error: { code, message: UPSTREAM_PUBLIC_MESSAGES[code] } });
+    return;
+  }
   if (status >= 500) {
     req.log.error({ err }, 'unhandled request error');
     reply.status(status).send({ error: { code: 'INTERNAL_ERROR', message: 'Internal Server Error' } });
     return;
   }
-  reply.status(status).send({ error: { code: err.code ?? 'BAD_REQUEST', message: err.message } });
+  if (status === 429) {
+    reply.status(429).send({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Wait a moment and try again.' } });
+    return;
+  }
+  // Fastify's own FST_ERR_* (malformed JSON, bad content-type, ...) carry
+  // framework-internal wording; keep the status, not the text.
+  if (!err.code || err.code.startsWith('FST_')) {
+    req.log.info({ err }, 'rejected malformed request');
+    reply.status(status).send({ error: { code: 'BAD_REQUEST', message: 'The request was invalid.' } });
+    return;
+  }
+  reply.status(status).send({ error: { code: err.code, message: err.message } });
+});
+
+app.setNotFoundHandler((_req, reply) => {
+  reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
 });
 
 app.get('/health', { config: { rateLimit: false } }, async () => ({ status: 'ok', version }));

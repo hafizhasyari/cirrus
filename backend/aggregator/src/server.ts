@@ -46,7 +46,22 @@ export async function buildApp(): Promise<FastifyInstance> {
       reply.status(status).send({ error: { code: 'INTERNAL_ERROR', message: 'Internal Server Error' } });
       return;
     }
-    reply.status(status).send({ error: { code: err.code ?? 'BAD_REQUEST', message: err.message } });
+    if (status === 429) {
+      reply.status(429).send({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Wait a moment and try again.' } });
+      return;
+    }
+    // Fastify's own FST_ERR_* (malformed JSON, bad content-type, ...) carry
+    // framework-internal wording; keep the status, not the text.
+    if (!err.code || err.code.startsWith('FST_')) {
+      req.log.info({ err }, 'rejected malformed request');
+      reply.status(status).send({ error: { code: 'BAD_REQUEST', message: 'The request was invalid.' } });
+      return;
+    }
+    reply.status(status).send({ error: { code: err.code, message: err.message } });
+  });
+
+  app.setNotFoundHandler((_req, reply) => {
+    reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
   });
 
   app.get('/health', { config: { rateLimit: false } }, async () => ({ status: 'ok', version }));
