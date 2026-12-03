@@ -388,7 +388,10 @@ export function useCirrusApp() {
     setConnectionsError(null);
     setUsers([]);
     setUsersError(null);
-    router.navigate({ to: '/' });
+    // No router.navigate here: it would run before React commits the null
+    // user, so the route guards would still see the old one. App.tsx
+    // re-runs the guards (router.invalidate) once currentUser has changed,
+    // and the protected layout's guard redirects to the login screen.
   }, []);
 
   const signOut = useCallback(async () => {
