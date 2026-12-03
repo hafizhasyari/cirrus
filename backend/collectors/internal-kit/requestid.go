@@ -20,7 +20,8 @@ func WithRequestID(ctx context.Context, r *http.Request) context.Context {
 	return ctx
 }
 
-func requestIDFromContext(ctx context.Context) string {
+// RequestIDFromContext returns the request id stored by WithRequestID, or "".
+func RequestIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
 }

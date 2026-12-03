@@ -20,7 +20,7 @@ func buildConfigProvider(cfg ociConfig) (common.ConfigurationProvider, error) {
 	}
 
 	if err := validatePEMKey(cfg.PrivateKey, cfg.Passphrase != ""); err != nil {
-		return nil, fmt.Errorf("%w: invalid private key: %v", ErrAuthFailed, err)
+		return nil, fmt.Errorf("%w: invalid private key: %w", ErrAuthFailed, err)
 	}
 
 	var passphrase *string

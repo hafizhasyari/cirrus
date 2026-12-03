@@ -1,10 +1,13 @@
 package internal
 
-import "errors"
+import "cirrus/collectorkit"
 
-// Sentinel errors cmd/main.go classifies into the collector's ErrorBody.Code
-// vocabulary ("AUTH_FAILED" | "UPSTREAM_ERROR").
+// Aliases of the shared sentinels, so this package's existing
+// fmt.Errorf("%w: ...", ErrAuthFailed, ...) call sites feed
+// collectorkit.ClassifyFetchError directly. Wrap the cause with %w (not %v)
+// so e.g. a context.DeadlineExceeded underneath is still detected as TIMEOUT.
 var (
-	ErrAuthFailed = errors.New("biznet collector: authentication/authorization failed")
-	ErrUpstream   = errors.New("biznet collector: upstream error")
+	ErrAuthFailed       = collectorkit.ErrAuthFailed
+	ErrPermissionDenied = collectorkit.ErrPermissionDenied
+	ErrUpstream         = collectorkit.ErrUpstream
 )

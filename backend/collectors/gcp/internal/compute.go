@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"cirrus/collectorkit"
 	compute "cloud.google.com/go/compute/apiv1"
@@ -23,7 +24,7 @@ import (
 func fetchInstances(ctx context.Context, ts oauth2.TokenSource, projectID string) ([]collectorkit.Instance, error) {
 	instancesClient, err := compute.NewInstancesRESTClient(ctx, option.WithTokenSource(ts))
 	if err != nil {
-		return nil, fmt.Errorf("%w: building instances client: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: building instances client: %w", ErrUpstream, err)
 	}
 	defer instancesClient.Close()
 
@@ -45,7 +46,7 @@ func fetchInstances(ctx context.Context, ts oauth2.TokenSource, projectID string
 
 	machineTypesClient, err := compute.NewMachineTypesRESTClient(ctx, option.WithTokenSource(ts))
 	if err != nil {
-		return nil, fmt.Errorf("%w: building machine types client: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: building machine types client: %w", ErrUpstream, err)
 	}
 	defer machineTypesClient.Close()
 
@@ -91,12 +92,32 @@ func lookupMachineSpecs(ctx context.Context, client *compute.MachineTypesClient,
 	return result, nil
 }
 
-// classifyGCPErr distinguishes access-denied-shaped failures (AUTH_FAILED)
-// from everything else (UPSTREAM_ERROR) using googleapi's own HTTP status.
+// classifyGCPErr classifies a Compute Engine API failure: googleapi's own
+// HTTP status for a response from Compute, or classifyTokenErr when the call
+// never got that far because the WIF token couldn't be obtained (the token
+// error surfaces through the HTTP transport as a *url.Error).
 func classifyGCPErr(err error) error {
 	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && (apiErr.Code == http.StatusForbidden || apiErr.Code == http.StatusUnauthorized) {
-		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
+	if !errors.As(err, &apiErr) {
+		return classifyTokenErr(err)
 	}
-	return fmt.Errorf("%w: %v", ErrUpstream, err)
+	switch apiErr.Code {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
+	case http.StatusForbidden:
+		if isAPIDisabled(apiErr) {
+			return fmt.Errorf("%w: the Compute Engine API is disabled in this project: %w", ErrPermissionDenied, err)
+		}
+		return fmt.Errorf("%w: %w", ErrPermissionDenied, err)
+	}
+	return fmt.Errorf("%w: %w", ErrUpstream, err)
+}
+
+func isAPIDisabled(apiErr *googleapi.Error) bool {
+	for _, item := range apiErr.Errors {
+		if item.Reason == "accessNotConfigured" {
+			return true
+		}
+	}
+	return strings.Contains(apiErr.Message, "has not been used in project") || strings.Contains(apiErr.Message, "is disabled")
 }

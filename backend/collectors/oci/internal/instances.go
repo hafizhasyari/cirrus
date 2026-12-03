@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -33,7 +34,7 @@ func GenerateInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit
 
 	identityClient, err := identity.NewIdentityClientWithConfigurationProvider(provider)
 	if err != nil {
-		return nil, fmt.Errorf("%w: building identity client: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: building identity client: %w", ErrUpstream, err)
 	}
 
 	regions, err := discoverRegions(ctx, identityClient, cfg.TenancyOCID)
@@ -53,6 +54,8 @@ func GenerateInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit
 	privateIPs := make(map[string]string)
 	publicIPs := make(map[string]*string)
 
+	var regionErrs []error
+
 	rg, rgctx := errgroup.WithContext(ctx)
 	rg.SetLimit(4)
 	for _, region := range regions {
@@ -61,6 +64,9 @@ func GenerateInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit
 			res, err := fetchRegionInstances(rgctx, provider, compartments, region)
 			if err != nil {
 				log.Printf("oci collector: region %s failed, skipping: %v", region, err)
+				mu.Lock()
+				regionErrs = append(regionErrs, err)
+				mu.Unlock()
 				return nil
 			}
 
@@ -84,6 +90,11 @@ func GenerateInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit
 	}
 	if err := rg.Wait(); err != nil {
 		return nil, err
+	}
+	// Every region failing isn't an empty tenancy — surface why, instead of
+	// a 200 with no instances that the aggregator would cache as fresh data.
+	if len(regions) > 0 && len(regionErrs) == len(regions) {
+		return nil, mostActionable(regionErrs)
 	}
 
 	result := make([]collectorkit.Instance, 0, len(allInstances))
@@ -120,23 +131,24 @@ type regionFetchResult struct {
 func fetchRegionInstances(ctx context.Context, provider common.ConfigurationProvider, compartments []string, region string) (regionFetchResult, error) {
 	computeClient, err := core.NewComputeClientWithConfigurationProvider(provider)
 	if err != nil {
-		return regionFetchResult{}, fmt.Errorf("%w: building compute client: %v", ErrUpstream, err)
+		return regionFetchResult{}, fmt.Errorf("%w: building compute client: %w", ErrUpstream, err)
 	}
 	computeClient.SetRegion(region)
 	blockstorageClient, err := core.NewBlockstorageClientWithConfigurationProvider(provider)
 	if err != nil {
-		return regionFetchResult{}, fmt.Errorf("%w: building block storage client: %v", ErrUpstream, err)
+		return regionFetchResult{}, fmt.Errorf("%w: building block storage client: %w", ErrUpstream, err)
 	}
 	blockstorageClient.SetRegion(region)
 	vcnClient, err := core.NewVirtualNetworkClientWithConfigurationProvider(provider)
 	if err != nil {
-		return regionFetchResult{}, fmt.Errorf("%w: building virtual network client: %v", ErrUpstream, err)
+		return regionFetchResult{}, fmt.Errorf("%w: building virtual network client: %w", ErrUpstream, err)
 	}
 	vcnClient.SetRegion(region)
 
 	var mu sync.Mutex
 	var instances []core.Instance
 	disksByInstance := make(map[string][]collectorkit.Disk)
+	var compartmentErrs []error
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(8)
@@ -145,7 +157,16 @@ func fetchRegionInstances(ctx context.Context, provider common.ConfigurationProv
 		g.Go(func() error {
 			compInstances, err := listCompartmentInstances(gctx, computeClient, compartmentID)
 			if err != nil {
-				return err
+				// A compartment-scoped IAM policy ("read instances in
+				// compartment Y") makes every *other* scanned compartment —
+				// the tenancy root included — answer NotAuthorizedOrNotFound.
+				// Skip just that compartment; failing the whole region would
+				// hide compartment Y's VMs too.
+				log.Printf("oci collector: region %s compartment %s failed, skipping: %v", region, compartmentID, err)
+				mu.Lock()
+				compartmentErrs = append(compartmentErrs, err)
+				mu.Unlock()
+				return nil
 			}
 			if len(compInstances) == 0 {
 				return nil
@@ -168,6 +189,9 @@ func fetchRegionInstances(ctx context.Context, provider common.ConfigurationProv
 	}
 	if err := g.Wait(); err != nil {
 		return regionFetchResult{}, err
+	}
+	if len(compartments) > 0 && len(compartmentErrs) == len(compartments) {
+		return regionFetchResult{}, mostActionable(compartmentErrs)
 	}
 	if len(instances) == 0 {
 		return regionFetchResult{}, nil
@@ -556,4 +580,18 @@ func lookupInstanceIPs(ctx context.Context, computeClient core.ComputeClient, vc
 	}
 
 	return privateIPs, publicIPs, nil
+}
+
+// mostActionable picks which of several failures to report: a credential or
+// permission problem (something an Admin can fix) over a generic upstream
+// error.
+func mostActionable(errs []error) error {
+	for _, sentinel := range []error{ErrAuthFailed, ErrPermissionDenied} {
+		for _, err := range errs {
+			if errors.Is(err, sentinel) {
+				return err
+			}
+		}
+	}
+	return errs[0]
 }

@@ -89,6 +89,15 @@ jobs:
         working-directory: backend/collectors
         run: go build all
 
+      - name: Test collectors
+        working-directory: backend/collectors
+        env:
+          GOWORK: 'off'
+        run: |
+          for m in internal-kit aws gcp alibaba oci biznet; do
+            (cd "$m" && go test ./...)
+          done
+
       # GOWORK=off: scan each module standalone against its own go.sum,
       # the same way each collector's Dockerfile builds it.
       - name: govulncheck

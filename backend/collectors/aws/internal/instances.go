@@ -40,7 +40,7 @@ func buildAWSConfig(ctx context.Context, cc connectionConfig) (aws.Config, error
 		config.WithRegion(defaultBootstrapRegion),
 	)
 	if err != nil {
-		return aws.Config{}, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return aws.Config{}, fmt.Errorf("%w: %w", ErrUpstream, err)
 	}
 	return cfg, nil
 }
@@ -84,6 +84,8 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 
 	var mu sync.Mutex
 	var allInstances []ec2types.Instance
+	deniedRegions := 0
+	var firstDenied error
 	disksByInstance := make(map[string][]collectorkit.Disk)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -108,6 +110,20 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 					log.Printf("aws collector: region %s timed out, skipping", region)
 					return nil
 				}
+				// An SCP / region-deny policy blocks EC2 outside approved
+				// regions while DescribeRegions still lists them — skip
+				// those regions rather than failing every region's
+				// inventory as if the key itself were bad.
+				if isAWSPermissionDenied(err) {
+					log.Printf("aws collector: region %s denied (%s), skipping", region, awsErrorCode(err))
+					mu.Lock()
+					deniedRegions++
+					if firstDenied == nil {
+						firstDenied = err
+					}
+					mu.Unlock()
+					return nil
+				}
 				return err
 			}
 			if len(instances) == 0 {
@@ -125,14 +141,13 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 			// A timed-out volumes lookup only costs disk info for this region —
 			// the instances themselves were already found and must not be
 			// dropped just because their disk sizes couldn't be fetched in time.
+			// Disk info is enrichment: a timeout or a missing
+			// ec2:DescribeVolumes permission costs only disk sizes, never the
+			// instances already found (same as Alibaba/OCI).
 			disks, err := describeVolumesByInstance(regionCtx, client, instanceIDs(instances), rootDeviceByInstance)
 			if err != nil {
-				if errors.Is(regionCtx.Err(), context.DeadlineExceeded) {
-					log.Printf("aws collector: region %s timed out fetching volumes, keeping instances without disk info", region)
-					disks = nil
-				} else {
-					return err
-				}
+				log.Printf("aws collector: region %s volumes lookup failed, keeping instances without disk info: %v", region, err)
+				disks = nil
 			}
 
 			mu.Lock()
@@ -147,10 +162,16 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	if err := g.Wait(); err != nil {
 		return nil, classifyAWSErr(err)
 	}
+	// Denied everywhere isn't "no VMs" — it's a policy that doesn't allow
+	// ec2:DescribeInstances at all, and must surface as such.
+	if len(regions) > 0 && deniedRegions == len(regions) {
+		return nil, fmt.Errorf("%w: ec2:DescribeInstances denied in every region: %w", ErrPermissionDenied, firstDenied)
+	}
 
 	memByType, err := lookupMemoryByType(ctx, ec2Base, uniqueTypes(allInstances))
 	if err != nil {
-		return nil, classifyAWSErr(err)
+		log.Printf("aws collector: instance type lookup failed, keeping instances without memory info: %v", err)
+		memByType = nil
 	}
 
 	result := make([]collectorkit.Instance, 0, len(allInstances))
@@ -323,19 +344,36 @@ func instanceIDs(instances []ec2types.Instance) []string {
 	return ids
 }
 
-// classifyAWSErr distinguishes credential/permission failures (AUTH_FAILED)
-// from everything else (UPSTREAM_ERROR) using the AWS API's own error codes —
-// InvalidClientTokenId/SignatureDoesNotMatch/UnrecognizedClientException for
-// a rejected access key, AccessDenied/UnauthorizedOperation/AuthFailure for a
-// valid key whose IAM user lacks the required read-only permissions.
-func classifyAWSErr(err error) error {
+// awsAuthFailureCodes mean the access key itself was rejected; awsPermission
+// DeniedCodes mean the key is valid but its IAM user lacks a required
+// permission (or an SCP/region-deny policy blocks the call). Kept apart so
+// an Admin is told to fix the right thing — re-enter the key vs. update the
+// IAM policy.
+var (
+	awsAuthFailureCodes      = map[string]bool{"InvalidClientTokenId": true, "SignatureDoesNotMatch": true, "UnrecognizedClientException": true, "AuthFailure": true}
+	awsPermissionDeniedCodes = map[string]bool{"AccessDenied": true, "AccessDeniedException": true, "UnauthorizedOperation": true}
+)
+
+func awsErrorCode(err error) string {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "InvalidClientTokenId", "SignatureDoesNotMatch", "UnrecognizedClientException",
-			"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "AuthFailure":
-			return fmt.Errorf("%w: %v", ErrAuthFailed, err)
-		}
+		return apiErr.ErrorCode()
 	}
-	return fmt.Errorf("%w: %v", ErrUpstream, err)
+	return ""
+}
+
+func isAWSPermissionDenied(err error) bool {
+	return awsPermissionDeniedCodes[awsErrorCode(err)]
+}
+
+// classifyAWSErr wraps err in the sentinel matching its AWS error code.
+func classifyAWSErr(err error) error {
+	code := awsErrorCode(err)
+	switch {
+	case awsAuthFailureCodes[code]:
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
+	case awsPermissionDeniedCodes[code]:
+		return fmt.Errorf("%w: %w", ErrPermissionDenied, err)
+	}
+	return fmt.Errorf("%w: %w", ErrUpstream, err)
 }

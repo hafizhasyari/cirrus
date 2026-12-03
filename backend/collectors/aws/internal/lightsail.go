@@ -32,7 +32,11 @@ func fetchLightsailInstances(ctx context.Context, base aws.Config) []collectorki
 
 	regionsOut, err := client.GetRegions(ctx, &lightsail.GetRegionsInput{})
 	if err != nil {
-		log.Printf("aws collector: lightsail GetRegions failed (likely missing lightsail:* permission), skipping Lightsail: %v", err)
+		if isAWSPermissionDenied(err) {
+			log.Printf("aws collector: no lightsail:* permission (expected for an EC2-only policy), skipping Lightsail")
+		} else {
+			log.Printf("aws collector: lightsail GetRegions failed, skipping Lightsail: %v", err)
+		}
 		return nil
 	}
 

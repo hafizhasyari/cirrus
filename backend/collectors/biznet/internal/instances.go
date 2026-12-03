@@ -3,7 +3,9 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"sync"
 
 	"cirrus/collectorkit"
@@ -66,12 +68,11 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	wg.Wait()
 
 	var merged []collectorkit.Instance
-	failures := 0
-	var lastErr error
-	for _, r := range results {
+	var failed []error
+	for i, r := range results {
 		if r.err != nil {
-			failures++
-			lastErr = r.err
+			failed = append(failed, r.err)
+			log.Printf("biznet collector: product line %s failed: %v", productLines[i].listPath, r.err)
 			continue
 		}
 		merged = append(merged, r.instances...)
@@ -80,8 +81,8 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	// Only error out if every product line failed — a single failing line
 	// (e.g. a tenant with no NEO Lite Pro subscription at all) shouldn't
 	// hide the other line's real inventory.
-	if failures == len(results) {
-		return nil, lastErr
+	if len(failed) == len(results) {
+		return nil, mostActionable(failed)
 	}
 
 	if merged == nil {
@@ -98,7 +99,10 @@ func fetchProductLine(ctx context.Context, client *biznetClient, pl productLine)
 	if err != nil {
 		return nil, err
 	}
-	items := decodeList(body)
+	items, ok := decodeList(body)
+	if !ok {
+		return nil, fmt.Errorf("%w: unexpected response shape from %s", ErrUpstream, pl.listPath)
+	}
 
 	// Terminated accounts are dropped before any further processing — no
 	// vm-details fallback call, no mapping — since Cirrus's inventory only
@@ -139,9 +143,11 @@ func fetchProductLine(ctx context.Context, client *biznetClient, pl productLine)
 			defer func() { <-sem }()
 			detailBody, err := client.getRaw(ctx, pl.detailPath(id))
 			if err != nil {
+				log.Printf("biznet collector: vm-details for %s failed, using list data only: %v", id, err)
 				return // fall back to the thin list item
 			}
-			prepared[i].detailRaw = firstOrSelf(decodeList(detailBody), detailBody)
+			detailItems, _ := decodeList(detailBody)
+			prepared[i].detailRaw = firstOrSelf(detailItems, detailBody)
 		}(i, id)
 	}
 	wg.Wait()
@@ -161,4 +167,18 @@ func firstOrSelf(list []json.RawMessage, body []byte) json.RawMessage {
 		return list[0]
 	}
 	return json.RawMessage(body)
+}
+
+// mostActionable picks which of several product-line failures to report:
+// a credential or permission problem (something an Admin can fix) over a
+// generic upstream error, rather than whichever happened to fail last.
+func mostActionable(errs []error) error {
+	for _, sentinel := range []error{ErrAuthFailed, ErrPermissionDenied} {
+		for _, err := range errs {
+			if errors.Is(err, sentinel) {
+				return err
+			}
+		}
+	}
+	return errs[len(errs)-1]
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -68,9 +67,7 @@ func requireEnv(name string) string {
 func handleInstances(w http.ResponseWriter, r *http.Request) {
 	connectionID := r.URL.Query().Get("connectionId")
 	if connectionID == "" {
-		collectorkit.WriteJSON(w, http.StatusBadRequest, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: "UPSTREAM_ERROR", Message: "connectionId query param is required"},
-		})
+		collectorkit.WriteMissingConnectionID(w)
 		return
 	}
 
@@ -89,27 +86,13 @@ func handleInstances(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := rbacClient.GetConnectionConfig(ctx, connectionID)
 	if err != nil {
-		if errors.Is(err, collectorkit.ErrConnectionNotFound) {
-			collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-				Error: collectorkit.ErrorBody{Code: "AUTH_FAILED", Message: "connection not found in RBAC"},
-			})
-			return
-		}
-		collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: "UPSTREAM_ERROR", Message: err.Error()},
-		})
+		collectorkit.WriteFetchError(w, r, providerName, connectionID, err)
 		return
 	}
 
 	instances, err := internal.FetchInstances(ctx, cfg.Config)
 	if err != nil {
-		code := "UPSTREAM_ERROR"
-		if errors.Is(err, internal.ErrAuthFailed) {
-			code = "AUTH_FAILED"
-		}
-		collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: code, Message: err.Error()},
-		})
+		collectorkit.WriteFetchError(w, r, providerName, connectionID, err)
 		return
 	}
 
@@ -124,9 +107,7 @@ func handleInstances(w http.ResponseWriter, r *http.Request) {
 func handleTest(w http.ResponseWriter, r *http.Request) {
 	connectionID := r.URL.Query().Get("connectionId")
 	if connectionID == "" {
-		collectorkit.WriteJSON(w, http.StatusBadRequest, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: "UPSTREAM_ERROR", Message: "connectionId query param is required"},
-		})
+		collectorkit.WriteMissingConnectionID(w)
 		return
 	}
 	testToken := r.URL.Query().Get("testToken")
@@ -140,27 +121,13 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := rbacClient.GetConnectionConfig(ctx, connectionID, testToken)
 	if err != nil {
-		if errors.Is(err, collectorkit.ErrConnectionNotFound) {
-			collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-				Error: collectorkit.ErrorBody{Code: "AUTH_FAILED", Message: "connection not found in RBAC"},
-			})
-			return
-		}
-		collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: "UPSTREAM_ERROR", Message: err.Error()},
-		})
+		collectorkit.WriteFetchError(w, r, providerName, connectionID, err)
 		return
 	}
 
 	message, err := internal.TestConnection(ctx, cfg.Config)
 	if err != nil {
-		code := "UPSTREAM_ERROR"
-		if errors.Is(err, internal.ErrAuthFailed) {
-			code = "AUTH_FAILED"
-		}
-		collectorkit.WriteJSON(w, http.StatusBadGateway, collectorkit.ErrorResponse{
-			Error: collectorkit.ErrorBody{Code: code, Message: err.Error()},
-		})
+		collectorkit.WriteFetchError(w, r, providerName, connectionID, err)
 		return
 	}
 

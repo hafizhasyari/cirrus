@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -25,26 +26,43 @@ func newBiznetClient(token string) *biznetClient {
 func (c *biznetClient) getRaw(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: building request: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: building request: %w", ErrUpstream, err)
 	}
 	req.Header.Set("x-token", c.token)
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: %w", ErrUpstream, err)
 	}
 	defer res.Body.Close()
 
 	body, readErr := io.ReadAll(res.Body)
 
-	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: x-token rejected (%d)", ErrAuthFailed, res.StatusCode)
+	if res.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w: x-token rejected (401)", ErrAuthFailed)
+	}
+	if res.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: x-token isn't allowed to access %s (403)", ErrPermissionDenied, path)
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: biznet responded %d: %s", ErrUpstream, res.StatusCode, string(body))
+		return nil, fmt.Errorf("%w: biznet responded %d: %s", ErrUpstream, res.StatusCode, summarizeBody(body))
 	}
 	if readErr != nil {
-		return nil, fmt.Errorf("%w: reading response: %v", ErrUpstream, readErr)
+		return nil, fmt.Errorf("%w: reading response: %w", ErrUpstream, readErr)
 	}
 	return body, nil
+}
+
+// summarizeBody keeps an error body short and readable — Biznet's error
+// pages can be full HTML documents, which are useless (and noisy) in an
+// Admin-facing message.
+func summarizeBody(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if strings.HasPrefix(trimmed, "<") {
+		return "(HTML error page)"
+	}
+	if len(trimmed) > 200 {
+		return trimmed[:200] + "…"
+	}
+	return trimmed
 }

@@ -52,7 +52,7 @@ func buildAlibabaCredential(cc connectionConfig) (credentials.Credential, error)
 		SetAccessKeySecret(cc.SecretAccessKey)
 	cred, err := credentials.NewCredential(credCfg)
 	if err != nil {
-		return nil, fmt.Errorf("%w: building credential: %v", ErrAuthFailed, err)
+		return nil, fmt.Errorf("%w: building credential: %w", ErrAuthFailed, err)
 	}
 	return cred, nil
 }
@@ -69,7 +69,7 @@ func newECSClient(cred credentials.Credential, region string) (*ecs20140526.Clie
 		ConnectTimeout: tea.Int(regionFetchTimeoutMs),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: building ECS client: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: building ECS client: %w", ErrUpstream, err)
 	}
 	return client, nil
 }
@@ -236,19 +236,34 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	return result, nil
 }
 
-// classifyAlibabaErr distinguishes credential/permission failures (AUTH_FAILED)
-// from everything else (UPSTREAM_ERROR). Alibaba's tea-generated clients
-// surface API errors as *tea.SDKError with a Code string — InvalidAccessKeyId
-// covers an unknown Access Key ID, SignatureDoesNotMatch a wrong secret for a
-// valid ID (mirrors AWS's classifyAWSErr code list for the same static-key
-// failure modes).
+// alibabaAPIError reduces a *tea.SDKError — whose Error() is a multi-line
+// dump starting with a bare "SDKError:" line and ending in the full response
+// JSON — to "Code: Message", while keeping the original unwrappable.
+type alibabaAPIError struct {
+	code, message string
+	cause         error
+}
+
+func (e alibabaAPIError) Error() string { return e.code + ": " + e.message }
+func (e alibabaAPIError) Unwrap() error { return e.cause }
+
+// classifyAlibabaErr wraps err in the sentinel matching its Alibaba error
+// code: InvalidAccessKeyId.* / SignatureDoesNotMatch mean the AccessKey
+// itself was rejected; Forbidden* / NoPermission / AccessDenied mean a
+// valid AccessKey whose RAM user lacks a permission.
 func classifyAlibabaErr(err error) error {
-	if sdkErr, ok := err.(*tea.SDKError); ok && sdkErr.Code != nil {
-		code := *sdkErr.Code
-		if strings.Contains(code, "Forbidden") || strings.Contains(code, "Unauthorized") ||
-			strings.Contains(code, "InvalidAccessKeyId") || code == "AccessDenied" || code == "SignatureDoesNotMatch" {
-			return fmt.Errorf("%w: %v", ErrAuthFailed, err)
-		}
+	var sdkErr *tea.SDKError
+	if !errors.As(err, &sdkErr) || sdkErr.Code == nil {
+		return fmt.Errorf("%w: %w", ErrUpstream, err)
 	}
-	return fmt.Errorf("%w: %v", ErrUpstream, err)
+	code := *sdkErr.Code
+	apiErr := alibabaAPIError{code: code, message: tea.StringValue(sdkErr.Message), cause: err}
+	switch {
+	case strings.HasPrefix(code, "InvalidAccessKeyId") || code == "SignatureDoesNotMatch" || code == "IncompleteSignature":
+		return fmt.Errorf("%w: %w", ErrAuthFailed, apiErr)
+	case strings.Contains(code, "Forbidden") || strings.Contains(code, "NoPermission") ||
+		strings.Contains(code, "Unauthorized") || code == "AccessDenied":
+		return fmt.Errorf("%w: %w", ErrPermissionDenied, apiErr)
+	}
+	return fmt.Errorf("%w: %w", ErrUpstream, apiErr)
 }

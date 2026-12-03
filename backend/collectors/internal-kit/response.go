@@ -51,9 +51,13 @@ type TestResult struct {
 	Message      string `json:"message"`
 }
 
-// ErrorBody/ErrorResponse is the GET /instances failure envelope.
+// ErrorBody/ErrorResponse is the /instances and /test failure envelope.
+// Code is one of backend/shared-types' COLLECTOR_ERROR_CODES (AUTH_FAILED,
+// PERMISSION_DENIED, TIMEOUT, RATE_LIMITED, NOT_FOUND, UPSTREAM_ERROR) —
+// produced by ClassifyFetchError — or UNAUTHORIZED/BAD_REQUEST for a
+// caller-side problem, which rbac/aggregator normalize to UPSTREAM_ERROR.
 type ErrorBody struct {
-	Code    string `json:"code"` // "TIMEOUT" | "UPSTREAM_ERROR" | "AUTH_FAILED"
+	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 

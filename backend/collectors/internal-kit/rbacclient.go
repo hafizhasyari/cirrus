@@ -74,13 +74,13 @@ func (c *RBACClient) GetConnectionConfig(ctx context.Context, connectionID strin
 	req.Header.Set("X-Internal-Secret", c.Secret)
 	req.Header.Set("X-Collector-Provider", c.Provider)
 	req.Header.Set("X-Collector-Secret", c.CollectorSecret)
-	if id := requestIDFromContext(ctx); id != "" {
+	if id := RequestIDFromContext(ctx); id != "" {
 		req.Header.Set("X-Request-Id", id)
 	}
 
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("collectorkit: calling rbac: %w", err)
+		return nil, fmt.Errorf("%w: calling rbac: %w", ErrConfigUnavailable, err)
 	}
 	defer res.Body.Close()
 
@@ -88,13 +88,13 @@ func (c *RBACClient) GetConnectionConfig(ctx context.Context, connectionID strin
 		return nil, ErrConnectionNotFound
 	}
 	if res.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(res.Body)
-		return nil, fmt.Errorf("collectorkit: rbac responded %d: %s", res.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
+		return nil, fmt.Errorf("%w: rbac responded %d: %s", ErrConfigUnavailable, res.StatusCode, string(body))
 	}
 
 	var cfg ConnectionConfig
 	if err := json.NewDecoder(res.Body).Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("collectorkit: decoding rbac response: %w", err)
+		return nil, fmt.Errorf("%w: decoding rbac response: %w", ErrConfigUnavailable, err)
 	}
 	return &cfg, nil
 }

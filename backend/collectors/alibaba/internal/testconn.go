@@ -29,7 +29,7 @@ func TestConnection(ctx context.Context, raw json.RawMessage) (string, error) {
 		Endpoint:   tea.String("sts.aliyuncs.com"),
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: building STS client: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: building STS client: %w", ErrUpstream, err)
 	}
 
 	resp, err := client.GetCallerIdentity()

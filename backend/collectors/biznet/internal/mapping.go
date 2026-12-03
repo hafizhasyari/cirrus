@@ -30,18 +30,21 @@ func mapStatus(status string) string {
 // decodeList handles either a bare JSON array or a `{"data": [...]}`-style
 // wrapper — Biznet's real response shape isn't documented anywhere (every
 // endpoint's OpenAPI schema is empty), so this can't assume one or the other.
-func decodeList(body []byte) []json.RawMessage {
+//
+// ok is false only when the body matches neither shape — a genuinely
+// unexpected response, as opposed to a legitimately empty list.
+func decodeList(body []byte) (items []json.RawMessage, ok bool) {
 	var arr []json.RawMessage
 	if err := json.Unmarshal(body, &arr); err == nil {
-		return arr
+		return arr, true
 	}
 	var wrapped struct {
 		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &wrapped); err == nil {
-		return wrapped.Data
+		return wrapped.Data, true
 	}
-	return nil
+	return nil, false
 }
 
 // extractField does a best-effort, case-insensitive lookup across several

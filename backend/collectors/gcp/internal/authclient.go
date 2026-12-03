@@ -24,19 +24,19 @@ type wifTokenResponse struct {
 func mintWifToken(ctx context.Context, connectionID, audience string) (string, error) {
 	body, err := json.Marshal(map[string]string{"connectionId": connectionID, "audience": audience})
 	if err != nil {
-		return "", fmt.Errorf("%w: encoding wif-token request: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: encoding wif-token request: %w", ErrUpstream, err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, os.Getenv("AUTH_URL")+"/internal/wif-token", bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("%w: building wif-token request: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: building wif-token request: %w", ErrUpstream, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Internal-Secret", os.Getenv("INTERNAL_SHARED_SECRET"))
 
 	res, err := authHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: calling auth service: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: calling auth service: %w", ErrUpstream, err)
 	}
 	defer res.Body.Close()
 
@@ -47,7 +47,7 @@ func mintWifToken(ctx context.Context, connectionID, audience string) (string, e
 
 	var parsed wifTokenResponse
 	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return "", fmt.Errorf("%w: decoding wif-token response: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: decoding wif-token response: %w", ErrUpstream, err)
 	}
 	return parsed.Token, nil
 }

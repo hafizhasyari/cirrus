@@ -2,6 +2,8 @@ package internal
 
 import (
 	"cirrus/collectorkit"
+	"fmt"
+	"strings"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
@@ -101,26 +103,40 @@ func mapInstance(inst core.Instance, spec shapeSpec, disks []collectorkit.Disk, 
 	}
 }
 
-// classifyOCIErr distinguishes access/signing failures (AUTH_FAILED) from
-// everything else (UPSTREAM_ERROR) using the OCI SDK's own service-error
-// interface (mirrors AWS's smithy.APIError / GCP's googleapi.Error pattern).
+// classifyOCIErr wraps err in the sentinel matching OCI's response:
+//   - 401 (NotAuthenticated): the API signing key/fingerprint was rejected.
+//   - 403, or 404 NotAuthorizedOrNotFound: the key is valid but no IAM
+//     policy grants this call — OCI deliberately answers "not found" rather
+//     than "forbidden" for resources the caller can't see.
+//   - a client-side signing failure (wrong passphrase for an encrypted key)
+//     never reaches OCI at all, but is still a credential problem.
 func classifyOCIErr(err error) error {
 	if svcErr, ok := common.IsServiceError(err); ok {
-		switch svcErr.GetHTTPStatusCode() {
-		case 401, 403:
-			return &wrappedErr{sentinel: ErrAuthFailed, cause: err}
+		msg := fmt.Sprintf("%s (%d): %s", svcErr.GetCode(), svcErr.GetHTTPStatusCode(), svcErr.GetMessage())
+		switch {
+		case svcErr.GetHTTPStatusCode() == 401:
+			return &wrappedErr{sentinel: ErrAuthFailed, message: msg, cause: err}
+		case svcErr.GetHTTPStatusCode() == 403, svcErr.GetCode() == "NotAuthorizedOrNotFound":
+			return &wrappedErr{sentinel: ErrPermissionDenied, message: msg, cause: err}
 		}
+		return &wrappedErr{sentinel: ErrUpstream, message: msg, cause: err}
 	}
-	return &wrappedErr{sentinel: ErrUpstream, cause: err}
+	if s := err.Error(); strings.Contains(s, "decryption password incorrect") || strings.Contains(s, "private key") {
+		return &wrappedErr{sentinel: ErrAuthFailed, message: "the API signing key couldn't be used (wrong passphrase?)", cause: err}
+	}
+	return &wrappedErr{sentinel: ErrUpstream, message: err.Error(), cause: err}
 }
 
-// wrappedErr lets errors.Is(err, ErrAuthFailed/ErrUpstream) keep working
-// while preserving the original error's message for logging.
+// wrappedErr lets errors.Is(err, ErrAuthFailed/ErrUpstream/...) keep working
+// and the original error stay unwrappable, while Error() carries a concise
+// message — an OCI ServiceError's own Error() is a ~10-line dump including
+// the full request URL and SDK debugging tips.
 type wrappedErr struct {
 	sentinel error
+	message  string
 	cause    error
 }
 
-func (e *wrappedErr) Error() string        { return e.sentinel.Error() + ": " + e.cause.Error() }
+func (e *wrappedErr) Error() string        { return e.sentinel.Error() + ": " + e.message }
 func (e *wrappedErr) Is(target error) bool { return target == e.sentinel }
 func (e *wrappedErr) Unwrap() error        { return e.cause }

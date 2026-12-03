@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // TestConnection performs the cheapest authenticated call per PRD §7.3's GCP
@@ -25,6 +26,12 @@ func TestConnection(ctx context.Context, connectionID string, raw json.RawMessag
 	if err != nil {
 		return "", err
 	}
+	// testIamPermissions returns only the permissions actually held — an
+	// empty list is a successful call that proves the inventory fetch would
+	// 403, so it must fail the test rather than mark the connection active.
+	if !slices.Contains(granted, "compute.instances.list") {
+		return "", fmt.Errorf("%w: the service account lacks compute.instances.list on project %s (grant e.g. roles/compute.viewer)", ErrPermissionDenied, gcfg.ProjectNumber)
+	}
 
-	return fmt.Sprintf("WIF token exchange ok; permissions granted: %v", granted), nil
+	return "WIF token exchange ok; compute.instances.list granted", nil
 }

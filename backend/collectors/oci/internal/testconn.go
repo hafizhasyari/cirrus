@@ -31,7 +31,7 @@ func TestConnection(ctx context.Context, raw json.RawMessage) (string, error) {
 
 	identityClient, err := identity.NewIdentityClientWithConfigurationProvider(provider)
 	if err != nil {
-		return "", fmt.Errorf("%w: building identity client: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: building identity client: %w", ErrUpstream, err)
 	}
 	regions, err := discoverRegions(ctx, identityClient, cfg.TenancyOCID)
 	if err != nil {
@@ -40,7 +40,7 @@ func TestConnection(ctx context.Context, raw json.RawMessage) (string, error) {
 
 	computeClient, err := core.NewComputeClientWithConfigurationProvider(provider)
 	if err != nil {
-		return "", fmt.Errorf("%w: building compute client: %v", ErrUpstream, err)
+		return "", fmt.Errorf("%w: building compute client: %w", ErrUpstream, err)
 	}
 	_, err = computeClient.ListInstances(ctx, core.ListInstancesRequest{
 		CompartmentId: common.String(cfg.TenancyOCID),
