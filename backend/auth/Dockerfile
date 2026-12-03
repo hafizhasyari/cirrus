@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS manifests
+FROM node:25-alpine AS manifests
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY shared-types/package.json shared-types/package.json
@@ -18,7 +18,7 @@ RUN npm run build -w @cirrus/shared-types && npm run build -w @cirrus/auth
 FROM manifests AS prod-deps
 RUN npm ci --omit=dev
 
-FROM node:24-alpine AS run
+FROM node:25-alpine AS run
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=prod-deps /app/node_modules ./node_modules
