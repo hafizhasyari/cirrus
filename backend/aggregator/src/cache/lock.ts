@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { ActiveConnection, CollectorInstance, CollectorInstancesResponse } from '@cirrus/shared-types';
+import {
+  toCollectorErrorCode,
+  type ActiveConnection,
+  type CollectorErrorCode,
+  type CollectorInstance,
+  type CollectorInstancesResponse,
+} from '@cirrus/shared-types';
 import { COLLECTOR_URLS, env } from '../env.js';
 import { requestIdStorage } from '../lib/requestContext.js';
 import { redis } from './redisClient.js';
@@ -32,14 +38,14 @@ export interface CacheEntry {
   /** Set only when this entry is being served as a last-known-good fallback
    * after a live collector fetch just failed (the lock-winner's own fetch,
    * not the stampede-protection lock-loser path below, which never fails). */
-  error?: { code: string; message: string };
+  error?: { code: CollectorErrorCode; message: string };
 }
 
-/** Carries a collector's classified error code (TIMEOUT/AUTH_FAILED/UPSTREAM_ERROR) through Promise.allSettled. */
+/** Carries a collector's classified error code (see COLLECTOR_ERROR_CODES) through Promise.allSettled. */
 export class CollectorError extends Error {
-  code: string;
+  code: CollectorErrorCode;
 
-  constructor(code: string, message: string) {
+  constructor(code: CollectorErrorCode, message: string) {
     super(message);
     this.code = code;
   }
@@ -68,8 +74,10 @@ async function fetchFromCollector(conn: ActiveConnection): Promise<CollectorInst
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+      // Normalized: a collector's own UNAUTHORIZED (our internal secret
+      // misconfigured) or any unknown code must not reach users as-is.
       throw new CollectorError(
-        body?.error?.code ?? 'UPSTREAM_ERROR',
+        toCollectorErrorCode(body?.error?.code),
         body?.error?.message ?? `collector ${conn.provider} responded ${res.status}`,
       );
     }

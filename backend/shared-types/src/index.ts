@@ -42,12 +42,42 @@ export interface Vm {
   service?: string;
 }
 
+/** Every error code a collector's /instances or /test can report for one
+ * connection, and that rbac/aggregator pass on. Anything else a collector
+ * sends (e.g. its own UNAUTHORIZED for a misconfigured internal secret) is
+ * normalized to UPSTREAM_ERROR by toCollectorErrorCode — callers never see
+ * a code outside this list.
+ * - AUTH_FAILED: the provider rejected the credentials themselves.
+ * - PERMISSION_DENIED: credentials valid, but missing a required permission.
+ * - TIMEOUT / RATE_LIMITED / NOT_FOUND / UPSTREAM_ERROR: not the stored
+ *   credentials' fault (slow provider, throttling, connection deleted
+ *   meanwhile, provider or Cirrus-internal failure). */
+export const COLLECTOR_ERROR_CODES = [
+  'AUTH_FAILED',
+  'PERMISSION_DENIED',
+  'TIMEOUT',
+  'RATE_LIMITED',
+  'NOT_FOUND',
+  'UPSTREAM_ERROR',
+] as const;
+export type CollectorErrorCode = (typeof COLLECTOR_ERROR_CODES)[number];
+
+export function toCollectorErrorCode(code: unknown): CollectorErrorCode {
+  return (COLLECTOR_ERROR_CODES as readonly unknown[]).includes(code) ? (code as CollectorErrorCode) : 'UPSTREAM_ERROR';
+}
+
+/** The two codes that mean the stored credentials/IAM setup need an Admin's
+ * attention — the only failures that should mark a connection broken. */
+export function isCredentialProblem(code: CollectorErrorCode): boolean {
+  return code === 'AUTH_FAILED' || code === 'PERMISSION_DENIED';
+}
+
 /** One provider/connection's fetch failure, from `GET /api/vms`'s `errors` array. */
 export interface VmFetchError {
   provider: ProviderId;
   connectionId: string;
   message: string;
-  code: string;
+  code: CollectorErrorCode | 'INTERNAL_ERROR';
 }
 
 /** One frame of the NDJSON stream `GET /api/vms` and `POST /api/vms/refresh`

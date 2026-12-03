@@ -104,12 +104,24 @@ export interface ProviderWithFieldDefs extends Provider {
   failureMessage: string;
 }
 
+/** Mirrors shared-types' COLLECTOR_ERROR_CODES — every code a collector
+ * failure can carry once rbac/aggregator have normalized it.
+ * AUTH_FAILED: credentials rejected. PERMISSION_DENIED: credentials valid,
+ * missing a permission. The rest are not the stored credentials' fault. */
+export type CollectorErrorCode =
+  | 'AUTH_FAILED'
+  | 'PERMISSION_DENIED'
+  | 'TIMEOUT'
+  | 'RATE_LIMITED'
+  | 'NOT_FOUND'
+  | 'UPSTREAM_ERROR';
+
 /** One provider/connection's fetch failure, from `GET /api/vms`'s `errors` array. */
 export interface VmFetchError {
   provider: ProviderId;
   connectionId: string;
   message: string;
-  code: string;
+  code: CollectorErrorCode | 'INTERNAL_ERROR';
 }
 
 /** One frame of the NDJSON stream `GET /api/vms` and `POST /api/vms/refresh`

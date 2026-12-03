@@ -1,4 +1,4 @@
-import type { ProviderId } from '@cirrus/shared-types';
+import { toCollectorErrorCode, type CollectorErrorCode, type ProviderId } from '@cirrus/shared-types';
 import { COLLECTOR_URLS, env } from '../env.js';
 import { requestIdStorage } from './requestContext.js';
 
@@ -10,7 +10,7 @@ const TEST_COLLECTOR_TIMEOUT_MS = 15_000;
 
 export interface CollectorTestOutcome {
   ok: boolean;
-  code?: 'AUTH_FAILED' | 'UPSTREAM_ERROR' | 'TIMEOUT';
+  code?: CollectorErrorCode;
   message: string;
 }
 
@@ -56,7 +56,7 @@ export async function testConnectionViaCollector(
     const code = body?.error?.code;
     return {
       ok: false,
-      code: code === 'AUTH_FAILED' || code === 'UPSTREAM_ERROR' || code === 'TIMEOUT' ? code : 'UPSTREAM_ERROR',
+      code: toCollectorErrorCode(code),
       message: body?.error?.message ?? `collector ${provider} responded ${res.status}`,
     };
   } catch (err) {

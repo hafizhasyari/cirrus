@@ -17,6 +17,7 @@ function reasonFor(errors: VmFetchError[]): string {
     const [code] = codes;
     if (code === 'TIMEOUT') return 'is taking too long to respond';
     if (code === 'AUTH_FAILED') return 'rejected the stored credentials — check the connection';
+    if (code === 'PERMISSION_DENIED') return 'accepted the credentials but is missing a required permission — the IAM policy needs updating';
   }
   return 'not responding';
 }
