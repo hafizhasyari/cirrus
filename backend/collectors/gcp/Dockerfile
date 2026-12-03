@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26-alpine3.23 AS build
+FROM golang:1.27-alpine3.23 AS build
 ARG CIRRUS_VERSION=dev
 WORKDIR /app
 COPY internal-kit internal-kit

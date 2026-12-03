@@ -68,7 +68,7 @@ flowchart TB
 - **Data**: `src/api/client.ts` — typed fetch wrappers for every BFF route, including NDJSON stream readers for `/api/vms`. No mock data; everything is server-driven (the old role/preview toggles were deliberately removed for this reason).
 - **Routing**: `src/router.tsx` — `/` (login, redirects if authenticated) and a protected layout route with `/inventory`, `/connections`, `/connections/new`, `/users` (the latter three admin-gated via `beforeLoad`, mirrored in `Sidebar.tsx`'s nav visibility).
 - **Theming**: light/dark via CSS variables in `src/index.css`, persisted to `localStorage` (`cirrus-theme`), applied through `src/theme/`'s `ThemeContext`.
-- **Serving**: `frontend/Dockerfile` (multi-stage `node:24-alpine` → `nginx:stable-alpine`); `nginx.conf` proxies `/api`/`/auth` to `bff`, with a dedicated unbuffered route for `/api/vms` streaming. `vite.config.ts` mirrors the same proxy for local dev — both run on port 5173, never simultaneously.
+- **Serving**: `frontend/Dockerfile` (multi-stage `node:26-alpine` → `nginx:stable-alpine`); `nginx.conf` proxies `/api`/`/auth` to `bff`, with a dedicated unbuffered route for `/api/vms` streaming. `vite.config.ts` mirrors the same proxy for local dev — both run on port 5173, never simultaneously.
 
 ### BFF (`backend/bff/`) — port 8080
 

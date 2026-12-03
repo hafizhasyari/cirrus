@@ -2,7 +2,7 @@
 # Build context is backend/collectors/ so this can see the sibling
 # internal-kit module its go.mod `replace` directive points at.
 
-FROM golang:1.26-alpine3.23 AS build
+FROM golang:1.27-alpine3.23 AS build
 ARG CIRRUS_VERSION=dev
 WORKDIR /app
 COPY internal-kit internal-kit
