@@ -100,9 +100,21 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
 
     if (Object.keys(secret).length > 0) {
       const path = `cirrus/connections/${created.id}`;
-      await writeSecret(path, secret);
-      created.secretRef = path;
-      await db.update(cloudConnections).set({ secretRef: path }).where(eq(cloudConnections.id, created.id));
+      try {
+        await writeSecret(path, secret);
+        created.secretRef = path;
+        await db.update(cloudConnections).set({ secretRef: path }).where(eq(cloudConnections.id, created.id));
+      } catch (err) {
+        // Don't leave a connection row behind with no stored secret — it
+        // would fail every fetch as AUTH_FAILED, and the Admin's retry
+        // would create a duplicate. Roll the row back, then surface the
+        // original failure (a VaultError -> 503 "try again").
+        await db
+          .delete(cloudConnections)
+          .where(eq(cloudConnections.id, created.id))
+          .catch((cleanupErr: unknown) => req.log.error({ err: cleanupErr, connectionId: created.id }, 'failed to roll back connection after secret write failure'));
+        throw err;
+      }
     }
 
     await writeAudit({ actorUserId, action: 'connection_create', targetType: 'connection', targetId: created.id, metadata: { provider: body.provider, account: body.account } });
@@ -117,7 +129,7 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
     const [existing] = await db.select().from(cloudConnections).where(eq(cloudConnections.id, req.params.id));
     if (!existing) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'connection not found' } };
+      return { error: { code: 'NOT_FOUND', message: 'Connection not found.' } };
     }
 
     let nonSecretConfig: Record<string, unknown> | undefined;
@@ -151,13 +163,22 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>('/connections/:id', async (req, reply) => {
+    // Secret first, row second: if Vault is down the row is left intact and
+    // the delete can simply be retried (deleteSecret treats an already-gone
+    // secret as success). The reverse order would 500 after the row was
+    // already gone, making a retry 404 with the secret orphaned in Vault.
+    const [existing] = await db.select().from(cloudConnections).where(eq(cloudConnections.id, req.params.id));
+    if (!existing) {
+      reply.code(404);
+      return { error: { code: 'NOT_FOUND', message: 'Connection not found.' } };
+    }
+    if (existing.secretRef) {
+      await deleteSecret(existing.secretRef);
+    }
     const [deleted] = await db.delete(cloudConnections).where(eq(cloudConnections.id, req.params.id)).returning();
     if (!deleted) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'connection not found' } };
-    }
-    if (deleted.secretRef) {
-      await deleteSecret(deleted.secretRef);
+      return { error: { code: 'NOT_FOUND', message: 'Connection not found.' } };
     }
     const actorUserId = (req.headers['x-actor-user-id'] as string) ?? null;
     await writeAudit({ actorUserId, action: 'connection_delete', targetType: 'connection', targetId: deleted.id, metadata: { provider: deleted.provider, account: deleted.account } });
@@ -175,7 +196,7 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
     const [conn] = await db.select().from(cloudConnections).where(eq(cloudConnections.id, req.params.id));
     if (!conn) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'connection not found' } };
+      return { error: { code: 'NOT_FOUND', message: 'Connection not found.' } };
     }
 
     const body = testSchema.parse(req.body);

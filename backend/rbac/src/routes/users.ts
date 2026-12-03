@@ -37,10 +37,12 @@ async function assignedConnectionsFor(userIds: string[]) {
   return map;
 }
 
-async function setAssignedConnections(userId: string, connectionIds: string[]) {
-  await db.delete(userCloudAccounts).where(eq(userCloudAccounts.userId, userId));
+type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function setAssignedConnections(exec: DbExecutor, userId: string, connectionIds: string[]) {
+  await exec.delete(userCloudAccounts).where(eq(userCloudAccounts.userId, userId));
   if (connectionIds.length > 0) {
-    await db.insert(userCloudAccounts).values(connectionIds.map((connectionId) => ({ userId, connectionId })));
+    await exec.insert(userCloudAccounts).values(connectionIds.map((connectionId) => ({ userId, connectionId })));
   }
 }
 
@@ -61,18 +63,23 @@ export async function registerUserRoutes(app: FastifyInstance) {
     const [existing] = await db.select().from(users).where(sql`lower(${users.email}) = lower(${body.email})`);
     if (existing) {
       reply.code(409);
-      return { error: { code: 'CONFLICT', message: 'a user with this email already exists' } };
+      return { error: { code: 'CONFLICT', message: 'A user with this email already exists.' } };
     }
 
-    const [created] = await db
-      .insert(users)
-      .values({ name: body.name, email: body.email, role: body.role, status: 'pending' })
-      .returning();
-    if (!created) throw new Error('insert returned no row');
-
-    if (body.accountConnectionIds?.length) {
-      await setAssignedConnections(created.id, body.accountConnectionIds);
-    }
+    // One transaction: an assignment to a connection deleted in the
+    // meantime (FK violation -> 400) must not leave a half-created user
+    // behind, which the Admin's retry would then hit as a 409 CONFLICT.
+    const created = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(users)
+        .values({ name: body.name, email: body.email, role: body.role, status: 'pending' })
+        .returning();
+      if (!row) throw new Error('insert returned no row');
+      if (body.accountConnectionIds?.length) {
+        await setAssignedConnections(tx, row.id, body.accountConnectionIds);
+      }
+      return row;
+    });
 
     const actorUserId = (req.headers['x-actor-user-id'] as string) ?? null;
     await writeAudit({ actorUserId, action: 'user_invite', targetType: 'user', targetId: created.id, metadata: { email: body.email, role: body.role } });
@@ -100,24 +107,26 @@ export async function registerUserRoutes(app: FastifyInstance) {
       }
     }
 
-    const [updated] = await db
-      .update(users)
-      .set({
-        ...(name !== undefined ? { name } : {}),
-        ...(email !== undefined ? { email } : {}),
-        ...(role !== undefined ? { role } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, req.params.id))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(users)
+        .set({
+          ...(name !== undefined ? { name } : {}),
+          ...(email !== undefined ? { email } : {}),
+          ...(role !== undefined ? { role } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, req.params.id))
+        .returning();
+      if (row && accountConnectionIds !== undefined) {
+        await setAssignedConnections(tx, row.id, accountConnectionIds);
+      }
+      return row;
+    });
 
     if (!updated) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'user not found' } };
-    }
-
-    if (accountConnectionIds !== undefined) {
-      await setAssignedConnections(updated.id, accountConnectionIds);
+      return { error: { code: 'NOT_FOUND', message: 'User not found.' } };
     }
 
     const actorUserId = (req.headers['x-actor-user-id'] as string) ?? null;
@@ -137,7 +146,7 @@ export async function registerUserRoutes(app: FastifyInstance) {
     const [target] = await db.select().from(users).where(eq(users.id, req.params.id));
     if (!target) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'user not found' } };
+      return { error: { code: 'NOT_FOUND', message: 'User not found.' } };
     }
     if (target.role === 'admin' && (await countAdmins()) <= 1) {
       reply.code(409);
@@ -147,7 +156,7 @@ export async function registerUserRoutes(app: FastifyInstance) {
     const [deleted] = await db.delete(users).where(eq(users.id, req.params.id)).returning();
     if (!deleted) {
       reply.code(404);
-      return { error: { code: 'NOT_FOUND', message: 'user not found' } };
+      return { error: { code: 'NOT_FOUND', message: 'User not found.' } };
     }
     await writeAudit({ actorUserId, action: 'user_remove', targetType: 'user', targetId: deleted.id, metadata: { email: deleted.email } });
     reply.code(204);

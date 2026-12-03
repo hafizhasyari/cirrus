@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startInfra, stopInfra, TEST_INTERNAL_SHARED_SECRET, type Infra } from './setup.js';
 
 let infra: Infra;
@@ -103,5 +103,81 @@ describe('connection CRUD + Postgres/Vault config split', () => {
   it('requires the internal shared secret header', async () => {
     const res = await app.inject({ method: 'GET', url: '/connections' });
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('error mapping for client-triggerable database and Vault failures', () => {
+  /** Makes every fetch to Vault fail as if Vault were unreachable, leaving
+   * Postgres (TCP, not fetch) untouched. */
+  function breakVault() {
+    const realFetch = globalThis.fetch;
+    return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(process.env.VAULT_ADDR!)) return Promise.reject(new TypeError('fetch failed'));
+      return realFetch(input, init);
+    });
+  }
+
+  async function createAwsConnection(account: string) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/connections',
+      headers: HEADERS,
+      payload: { provider: 'aws', account, identifier: account, config: { accessKeyId: 'AKIA', secretAccessKey: 's' } },
+    });
+    return res;
+  }
+
+  it('maps a duplicate email on user update to 409 CONFLICT, not 500', async () => {
+    const a = await app.inject({ method: 'POST', url: '/users', headers: HEADERS, payload: { name: 'A', email: 'dup-a@example.com', role: 'viewer' } });
+    const b = await app.inject({ method: 'POST', url: '/users', headers: HEADERS, payload: { name: 'B', email: 'dup-b@example.com', role: 'viewer' } });
+    const res = await app.inject({ method: 'PATCH', url: `/users/${b.json().id}`, headers: HEADERS, payload: { email: 'DUP-A@example.com' } });
+    expect(a.statusCode).toBe(201);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toEqual({ code: 'CONFLICT', message: 'A user with this email already exists.' });
+  });
+
+  it('maps a non-UUID id to 404 NOT_FOUND, not 500', async () => {
+    const res = await app.inject({ method: 'DELETE', url: '/users/not-a-uuid', headers: HEADERS });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('NOT_FOUND');
+  });
+
+  it('rejects an assignment to a nonexistent connection without leaving a half-created user', async () => {
+    const payload = { name: 'C', email: 'fk-user@example.com', role: 'viewer', accountConnectionIds: ['00000000-0000-4000-8000-000000000000'] };
+    const res = await app.inject({ method: 'POST', url: '/users', headers: HEADERS, payload });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_ERROR');
+
+    // Rolled back: retrying with a valid payload succeeds instead of 409ing.
+    const retry = await app.inject({ method: 'POST', url: '/users', headers: HEADERS, payload: { ...payload, accountConnectionIds: [] } });
+    expect(retry.statusCode).toBe(201);
+  });
+
+  it('rolls the connection row back and answers 503 when Vault is down on create', async () => {
+    const spy = breakVault();
+    try {
+      const res = await createAwsConnection('vault-down-create');
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe('SECRET_STORE_UNAVAILABLE');
+    } finally {
+      spy.mockRestore();
+    }
+    const list = (await app.inject({ method: 'GET', url: '/connections', headers: HEADERS })).json();
+    expect(list.some((c: { account: string }) => c.account === 'vault-down-create')).toBe(false);
+  });
+
+  it('keeps the connection row when Vault is down on delete, so the delete can be retried', async () => {
+    const created = (await createAwsConnection('vault-down-delete')).json();
+    const spy = breakVault();
+    try {
+      const res = await app.inject({ method: 'DELETE', url: `/connections/${created.id}`, headers: HEADERS });
+      expect(res.statusCode).toBe(503);
+    } finally {
+      spy.mockRestore();
+    }
+    const retry = await app.inject({ method: 'DELETE', url: `/connections/${created.id}`, headers: HEADERS });
+    expect(retry.statusCode).toBe(204);
+    expect(await readSecret(`cirrus/connections/${created.id}`)).toBeNull();
   });
 });

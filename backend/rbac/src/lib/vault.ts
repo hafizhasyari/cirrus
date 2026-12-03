@@ -7,6 +7,31 @@ import { requestIdStorage } from './requestContext.js';
 // to Vault directly (see routes/internal.ts, which merges secrets in
 // transparently before returning a connection's config).
 
+/** Vault unreachable or failing. Carries operator detail in `message` (for
+ * the log only) — server.ts's error handler answers 503 with a fixed safe
+ * message instead of a generic INTERNAL_ERROR, so a Vault outage reads as
+ * "try again shortly", not as an rbac bug. */
+export class VaultError extends Error {
+  readonly statusCode = 503;
+  readonly code = 'SECRET_STORE_UNAVAILABLE';
+  constructor(detail: string, options?: { cause?: unknown }) {
+    super(detail, options);
+    this.name = 'VaultError';
+  }
+}
+
+export const VAULT_PUBLIC_MESSAGE = "Cirrus couldn't reach its credential store. Try again in a moment.";
+
+const VAULT_TIMEOUT_MS = 10_000;
+
+async function vaultFetch(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${env.vaultAddr}${path}`, { ...init, headers: headers(), signal: AbortSignal.timeout(VAULT_TIMEOUT_MS) });
+  } catch (err) {
+    throw new VaultError(`vault: ${init.method} ${path} unreachable`, { cause: err });
+  }
+}
+
 function headers(): Record<string, string> {
   const reqId = requestIdStorage.getStore();
   return {
@@ -18,27 +43,20 @@ function headers(): Record<string, string> {
 
 /** Writes (fully replaces) the secret at `path` under the default `secret/` KV v2 mount. */
 export async function writeSecret(path: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(`${env.vaultAddr}/v1/secret/data/${path}`, {
-    method: 'POST',
-    headers: headers(),
-    body: JSON.stringify({ data }),
-  });
+  const res = await vaultFetch(`/v1/secret/data/${path}`, { method: 'POST', body: JSON.stringify({ data }) });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`vault: writing secret at ${path} failed (${res.status}): ${body}`);
+    throw new VaultError(`vault: writing secret at ${path} failed (${res.status}): ${body}`);
   }
 }
 
 /** Reads the secret at `path`, or returns null if it doesn't exist. */
 export async function readSecret(path: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${env.vaultAddr}/v1/secret/data/${path}`, {
-    method: 'GET',
-    headers: headers(),
-  });
+  const res = await vaultFetch(`/v1/secret/data/${path}`, { method: 'GET' });
   if (res.status === 404) return null;
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`vault: reading secret at ${path} failed (${res.status}): ${body}`);
+    throw new VaultError(`vault: reading secret at ${path} failed (${res.status}): ${body}`);
   }
   const json = (await res.json()) as { data?: { data?: Record<string, unknown> } };
   return json.data?.data ?? null;
@@ -46,12 +64,9 @@ export async function readSecret(path: string): Promise<Record<string, unknown> 
 
 /** Permanently destroys the secret (all versions + metadata) at `path`. */
 export async function deleteSecret(path: string): Promise<void> {
-  const res = await fetch(`${env.vaultAddr}/v1/secret/metadata/${path}`, {
-    method: 'DELETE',
-    headers: headers(),
-  });
+  const res = await vaultFetch(`/v1/secret/metadata/${path}`, { method: 'DELETE' });
   if (!res.ok && res.status !== 404) {
     const body = await res.text().catch(() => '');
-    throw new Error(`vault: deleting secret at ${path} failed (${res.status}): ${body}`);
+    throw new VaultError(`vault: deleting secret at ${path} failed (${res.status}): ${body}`);
   }
 }

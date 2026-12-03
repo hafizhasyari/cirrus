@@ -4,7 +4,9 @@ import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { env } from './env.js';
 import { httpRequestDurationSeconds, httpRequestsTotal, register } from './lib/metrics.js';
+import { pgErrorToHttp } from './lib/pgError.js';
 import { requestIdStorage } from './lib/requestContext.js';
+import { VAULT_PUBLIC_MESSAGE, VaultError } from './lib/vault.js';
 import { registerInternalAuth } from './plugins/internalAuth.js';
 import { registerUserRoutes } from './routes/users.js';
 import { registerConnectionRoutes } from './routes/connections.js';
@@ -52,6 +54,17 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (err instanceof ZodError) {
       const message = err.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
       reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message } });
+      return;
+    }
+    const pg = pgErrorToHttp(err);
+    if (pg) {
+      req.log.info({ err }, 'database rejected request');
+      reply.status(pg.status).send({ error: { code: pg.code, message: pg.message } });
+      return;
+    }
+    if (err instanceof VaultError) {
+      req.log.error({ err }, 'vault failure');
+      reply.status(err.statusCode).send({ error: { code: err.code, message: VAULT_PUBLIC_MESSAGE } });
       return;
     }
     const status = err.statusCode ?? 500;
