@@ -1,3 +1,4 @@
+import { copyToClipboard } from '../../lib/clipboard';
 import { ProviderBadge } from '../shared/ProviderBadge';
 import { CredentialFieldRow } from '../shared/CredentialField';
 import { ScreenLayout } from '../AppShell';
@@ -208,8 +209,7 @@ export function WizardScreen({ app }: { app: CirrusApp }) {
                 className="ghost-btn"
                 style={{ width: '100%', justifyContent: 'center' }}
                 onClick={() => {
-                  navigator.clipboard.writeText(gcpPrincipalId);
-                  app.showToast('Copied to clipboard');
+                  void copyToClipboard(gcpPrincipalId, app.showToast);
                 }}
               >
                 Copy
@@ -225,8 +225,7 @@ export function WizardScreen({ app }: { app: CirrusApp }) {
                 className="ghost-btn"
                 style={{ width: '100%', justifyContent: 'center' }}
                 onClick={() => {
-                  navigator.clipboard.writeText(awsLightsailPolicyJson);
-                  app.showToast('Copied to clipboard');
+                  void copyToClipboard(awsLightsailPolicyJson, app.showToast);
                 }}
               >
                 Copy

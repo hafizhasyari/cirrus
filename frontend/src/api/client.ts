@@ -25,7 +25,28 @@ export class ApiError extends Error {
   }
 }
 
-async function apiErrorFrom(res: Response): Promise<ApiError> {
+/** fetch() itself failed — the browser couldn't reach Cirrus at all
+ * (offline, DNS, connection refused). Distinct from ApiError (Cirrus
+ * answered with an error) and from a plain TypeError bug in app code. */
+export class NetworkError extends Error {}
+
+/** Dispatched on window when a request 401s mid-session — useCirrusApp
+ * listens and sends the user back to the login screen. */
+export const SESSION_EXPIRED_EVENT = 'cirrus:session-expired';
+
+async function fetchOrNetworkError(input: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new NetworkError(String(err));
+  }
+}
+
+async function apiErrorFrom(res: Response, path: string): Promise<ApiError> {
+  // /auth/me 401ing is the normal "not signed in yet" answer at bootstrap,
+  // not an expired session.
+  if (res.status === 401 && path !== '/auth/me') window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   const body = await res.json().catch(() => null);
   const ref = res.headers.get('x-request-id')?.slice(0, 8) || undefined;
   return new ApiError(res.status, body?.error?.code ?? 'UNKNOWN', body?.error?.message ?? res.statusText, ref);
@@ -53,9 +74,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (csrfToken) headers['x-csrf-token'] = csrfToken;
   }
 
-  const res = await fetch(path, { ...init, credentials: 'same-origin', headers });
+  const res = await fetchOrNetworkError(path, { ...init, credentials: 'same-origin', headers });
 
-  if (!res.ok) throw await apiErrorFrom(res);
+  if (!res.ok) throw await apiErrorFrom(res, path);
 
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -75,13 +96,14 @@ async function streamVms(
 ): Promise<void> {
   const isRefresh = path.endsWith('/refresh');
   const csrfToken = isRefresh ? getCsrfToken() : null;
-  const res = await fetch(path, {
+  const res = await fetchOrNetworkError(path, {
     method: isRefresh ? 'POST' : 'GET',
     credentials: 'same-origin',
     headers: csrfToken ? { 'x-csrf-token': csrfToken } : undefined,
     signal,
   });
-  if (!res.ok || !res.body) throw await apiErrorFrom(res);
+  if (!res.ok) throw await apiErrorFrom(res, path);
+  if (!res.body) throw new ApiError(res.status, 'UNKNOWN', 'Empty response from Cirrus', res.headers.get('x-request-id')?.slice(0, 8));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

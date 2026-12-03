@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
+  NetworkError,
+  SESSION_EXPIRED_EVENT,
   createConnection,
   createUser,
   deleteConnection,
@@ -66,8 +68,32 @@ function useLatestRef<T>(value: T) {
   return ref;
 }
 
+// Codes whose backend message is written for end users (domain outcomes
+// and bff's fixed outage copy) — shown as-is. Anything else (5xx internals,
+// UNKNOWN, unexpected codes) gets the caller's fallback instead, so no
+// backend-internal wording ever reaches a toast.
+const USER_FACING_CODES = new Set([
+  'CONFLICT',
+  'LAST_ADMIN',
+  'CANNOT_REMOVE_SELF',
+  'NOT_FOUND',
+  'VALIDATION_ERROR',
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'RATE_LIMITED',
+  'SERVICE_UNAVAILABLE',
+  'UPSTREAM_TIMEOUT',
+  'UPSTREAM_ERROR',
+]);
+
 function errorMessage(err: unknown, fallback: string): string {
-  const message = err instanceof ApiError && err.message ? err.message : fallback;
+  // fetch() itself failed: the browser genuinely couldn't reach Cirrus — the
+  // one case where pointing at the user's own connection is accurate.
+  if (err instanceof NetworkError) return "Can't reach Cirrus. Check your connection and try again.";
+  if (!(err instanceof ApiError)) return fallback;
+  if (err.status === 401) return 'Your session has expired. Sign in again.';
+  if (err.code === 'CSRF_MISMATCH') return 'Your session needs refreshing. Sign out and sign in again.';
+  const message = USER_FACING_CODES.has(err.code) && err.message ? err.message : fallback;
   return withRef(message, err);
 }
 
@@ -209,9 +235,19 @@ export function useCirrusApp() {
   useEffect(() => {
     getMe()
       .then((user) => setCurrentUser(user))
-      .catch(() => setCurrentUser(null))
+      .catch((err) => {
+        setCurrentUser(null);
+        // 401 just means "not signed in yet". Anything else (503 when rbac
+        // or auth is down, a network failure) must not silently pose as a
+        // normal signed-out state — the user would click Sign in into an
+        // outage with no idea why it fails.
+        if (!(err instanceof ApiError && err.status === 401)) {
+          showToast(errorMessage(err, 'Cirrus is having trouble right now. Try again in a moment.'), 'error');
+        }
+      })
       .finally(() => setAuthChecked(true));
-  }, []);
+    // showToast is a stable useCallback([]) — listing it never re-runs this.
+  }, [showToast]);
 
   // Consumes an NDJSON VM stream (initial load or refresh), updating
   // vmsByConnection/vmErrorsByConnection/vmProgress frame by frame. The
@@ -342,12 +378,7 @@ export function useCirrusApp() {
     window.location.href = '/auth/login';
   }, []);
 
-  const signOut = useCallback(async () => {
-    try {
-      await logout();
-    } catch {
-      // clear local state regardless of whether the network call succeeded
-    }
+  const clearSessionState = useCallback(() => {
     setCurrentUser(null);
     setVmsByConnection(new Map());
     setVmErrorsByConnection(new Map());
@@ -359,6 +390,30 @@ export function useCirrusApp() {
     setUsersError(null);
     router.navigate({ to: '/' });
   }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      await logout();
+    } catch {
+      // clear local state regardless of whether the network call succeeded
+    }
+    clearSessionState();
+  }, [clearSessionState]);
+
+  // api/client.ts announces any 401 mid-session (the session cookie expired
+  // or was revoked). Without this, every action just failed with a toast
+  // while the user stayed stranded on a protected screen. Several requests
+  // can 401 at once, so only the first one while still signed in acts.
+  const currentUserRef = useLatestRef(currentUser);
+  useEffect(() => {
+    const onExpired = () => {
+      if (!currentUserRef.current) return;
+      clearSessionState();
+      showToast('Your session has expired. Sign in again.', 'error');
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [currentUserRef, clearSessionState, showToast]);
 
   const openDetail = useCallback((id: string) => setDetailVmId(id), []);
   const closeDetail = useCallback(() => setDetailVmId(null), []);
@@ -543,7 +598,7 @@ export function useCirrusApp() {
         setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, status: nextStatus } : c)));
       }
     } catch (err) {
-      showToast(errorMessage(err, 'Test failed'));
+      showToast(errorMessage(err, 'Test failed'), 'error');
     } finally {
       setWizardTesting(false);
     }
@@ -658,7 +713,7 @@ export function useCirrusApp() {
       setEditTested(result.result === 'success');
       if (result.result === 'failure') showToast(result.message, 'error');
     } catch (err) {
-      showToast(errorMessage(err, 'Test failed'));
+      showToast(errorMessage(err, 'Test failed'), 'error');
     } finally {
       setEditTesting(false);
     }
@@ -671,7 +726,7 @@ export function useCirrusApp() {
       setEditingConnectionId(null);
       showToast('Connection updated');
     } catch (err) {
-      showToast(errorMessage(err, 'Update failed'));
+      showToast(errorMessage(err, 'Update failed'), 'error');
     }
   }, [persistEditFormIfValid, showToast]);
 
@@ -751,7 +806,7 @@ export function useCirrusApp() {
       setUserDrawerMode(null);
       showToast(wasInvite ? `Invitation sent to ${f.email || 'the user'}` : 'User updated');
     } catch (err) {
-      showToast(errorMessage(err, 'Save failed'));
+      showToast(errorMessage(err, 'Save failed'), 'error');
     }
   }, [userDrawerModeRef, userFormRef, editingUserIdRef, showToast]);
 

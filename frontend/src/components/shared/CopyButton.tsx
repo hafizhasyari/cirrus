@@ -1,3 +1,4 @@
+import { copyToClipboard } from '../../lib/clipboard';
 import { useApp } from '../../state/AppContext';
 
 export function CopyButton({ value }: { value: string }) {
@@ -8,8 +9,7 @@ export function CopyButton({ value }: { value: string }) {
       title="Copy to clipboard"
       onClick={(e) => {
         e.stopPropagation();
-        navigator.clipboard.writeText(value);
-        app.showToast('Copied to clipboard');
+        void copyToClipboard(value, app.showToast);
       }}
     >
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
