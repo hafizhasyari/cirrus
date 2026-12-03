@@ -5,6 +5,7 @@ import { signSession } from '../jwt.js';
 import { clearSessionCookies, setSessionCookies } from '../lib/sessionCookies.js';
 import { cryptoProvider, msalClient, SCOPES } from './msalClient.js';
 import { redirectWithError } from './errorRedirect.js';
+import { classifyTokenExchangeError, loginRouteErrorHandler, upsertOnLogin } from './loginErrors.js';
 
 interface FlowState {
   verifier: string;
@@ -31,7 +32,9 @@ async function acquireTokenWithRetry(params: AuthorizationCodeRequest, attempts 
 export async function registerOidcRoutes(app: FastifyInstance) {
   const loginRateLimit = { config: { rateLimit: { max: env.rateLimitLoginMax, timeWindow: env.rateLimitLoginWindowMs } } };
 
-  app.get('/login', loginRateLimit, async (req, reply) => {
+  // getAuthCodeUrl does authority discovery over the network, so this can
+  // throw — loginRouteErrorHandler turns that into a toast, not raw JSON.
+  app.get('/login', { ...loginRateLimit, errorHandler: loginRouteErrorHandler }, async (req, reply) => {
     const { verifier, challenge } = await cryptoProvider.generatePkceCodes();
     const state = cryptoProvider.createNewGuid();
     const nonce = cryptoProvider.createNewGuid();
@@ -60,23 +63,37 @@ export async function registerOidcRoutes(app: FastifyInstance) {
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>(
     '/callback',
+    { errorHandler: loginRouteErrorHandler },
     async (req, reply) => {
-      const { code, state, error } = req.query;
+      const { code, state, error, error_description } = req.query;
 
       if (error) {
         reply.clearCookie('auth_flow', { path: '/' });
-        return redirectWithError(reply, 'OAUTH_ERROR');
+        // Microsoft's own error_description (AADSTS code + reason) is the
+        // only record of *why* — e.g. "user cancelled" vs "user not
+        // assigned to this app" — so it belongs in the log, not the URL.
+        req.log.warn({ oauthError: error, oauthErrorDescription: error_description }, 'login: Microsoft returned an error');
+        return redirectWithError(reply, error === 'access_denied' ? 'OAUTH_ACCESS_DENIED' : 'OAUTH_ERROR');
       }
 
       const rawFlowCookie = req.cookies.auth_flow;
       const unsigned = rawFlowCookie ? req.unsignCookie(rawFlowCookie) : null;
-      if (!rawFlowCookie || !unsigned?.valid || !unsigned.value) {
+      let flow: FlowState | null = null;
+      if (rawFlowCookie && unsigned?.valid && unsigned.value) {
+        try {
+          flow = JSON.parse(unsigned.value) as FlowState;
+        } catch {
+          // Validly signed but unparseable — treated the same as missing.
+        }
+      }
+      if (!flow) {
+        req.log.info({ hasCookie: Boolean(rawFlowCookie) }, 'login: missing or invalid auth_flow cookie');
         return redirectWithError(reply, 'INVALID_FLOW');
       }
-      const flow = JSON.parse(unsigned.value) as FlowState;
 
       if (!code || state !== flow.state) {
         reply.clearCookie('auth_flow', { path: '/' });
+        req.log.warn({ hasCode: Boolean(code) }, 'login: state mismatch');
         return redirectWithError(reply, 'STATE_MISMATCH');
       }
 
@@ -97,8 +114,10 @@ export async function registerOidcRoutes(app: FastifyInstance) {
           nonce: flow.nonce,
         });
       } catch (err) {
-        req.log.warn({ err }, 'token exchange with Microsoft failed');
-        return redirectWithError(reply, 'NETWORK_ERROR');
+        const outcome = classifyTokenExchangeError(err);
+        const { errorCode, subError } = err as { errorCode?: string; subError?: string };
+        req.log.error({ err, errorCode, subError, outcome }, 'token exchange with Microsoft failed');
+        return redirectWithError(reply, outcome);
       }
 
       // The code is spent now regardless of what happens next — the flow's
@@ -112,21 +131,12 @@ export async function registerOidcRoutes(app: FastifyInstance) {
       const preferredUsername = (claims.preferred_username as string | undefined) ?? '';
 
       if (!oid || !tid) {
+        req.log.error({ hasOid: Boolean(oid), hasTid: Boolean(tid) }, 'login: ID token missing oid/tid claims');
         return redirectWithError(reply, 'MISSING_CLAIMS');
       }
 
-      const rbacRes = await fetch(`${env.rbacUrl}/internal/upsert-on-login`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-internal-secret': env.internalSharedSecret, 'x-request-id': req.id },
-        body: JSON.stringify({ oid, tid, email: preferredUsername, name }),
-      });
-
-      if (rbacRes.status === 404) {
-        return redirectWithError(reply, 'NOT_INVITED');
-      }
-      if (!rbacRes.ok) {
-        return redirectWithError(reply, 'RBAC_UNAVAILABLE');
-      }
+      const outcome = await upsertOnLogin(req, { oid, tid, email: preferredUsername, name });
+      if (outcome !== 'ok') return redirectWithError(reply, outcome);
 
       const sessionJwt = await signSession({ oid, tid, name, preferredUsername });
 

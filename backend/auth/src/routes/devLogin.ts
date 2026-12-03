@@ -3,6 +3,7 @@ import { env } from '../env.js';
 import { signSession } from '../jwt.js';
 import { setSessionCookies } from '../lib/sessionCookies.js';
 import { redirectWithError } from '../oidc/errorRedirect.js';
+import { loginRouteErrorHandler, upsertOnLogin } from '../oidc/loginErrors.js';
 
 // TEMPORARY dev-only bypass for exercising the app before a real Entra ID
 // app registration exists. Only registered when DEV_LOGIN_ENABLED=true
@@ -13,34 +14,28 @@ import { redirectWithError } from '../oidc/errorRedirect.js';
 const devLoginRateLimit = { config: { rateLimit: { max: env.rateLimitLoginMax, timeWindow: env.rateLimitLoginWindowMs } } };
 
 export async function registerDevLoginRoutes(app: FastifyInstance) {
-  app.get<{ Querystring: { email?: string } }>('/dev-login', devLoginRateLimit, async (req, reply) => {
-    const email = req.query.email;
-    if (!email) {
-      return redirectWithError(reply, 'BAD_REQUEST');
-    }
+  app.get<{ Querystring: { email?: string } }>(
+    '/dev-login',
+    { ...devLoginRateLimit, errorHandler: loginRouteErrorHandler },
+    async (req, reply) => {
+      const email = req.query.email;
+      if (!email) {
+        return redirectWithError(reply, 'BAD_REQUEST');
+      }
 
-    // Deterministic fake identity derived from the email so repeated dev
-    // logins for the same address resolve to the same RBAC user.
-    const oid = `dev-${email}`;
-    const tid = 'dev-tenant';
+      // Deterministic fake identity derived from the email so repeated dev
+      // logins for the same address resolve to the same RBAC user.
+      const oid = `dev-${email}`;
+      const tid = 'dev-tenant';
 
-    const rbacRes = await fetch(`${env.rbacUrl}/internal/upsert-on-login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-internal-secret': env.internalSharedSecret, 'x-request-id': req.id },
-      body: JSON.stringify({ oid, tid, email, name: email }),
-    });
+      const outcome = await upsertOnLogin(req, { oid, tid, email, name: email });
+      if (outcome !== 'ok') return redirectWithError(reply, outcome);
 
-    if (rbacRes.status === 404) {
-      return redirectWithError(reply, 'NOT_INVITED');
-    }
-    if (!rbacRes.ok) {
-      return redirectWithError(reply, 'RBAC_UNAVAILABLE');
-    }
+      const sessionJwt = await signSession({ oid, tid, name: email, preferredUsername: email });
 
-    const sessionJwt = await signSession({ oid, tid, name: email, preferredUsername: email });
+      setSessionCookies(reply, sessionJwt);
 
-    setSessionCookies(reply, sessionJwt);
-
-    reply.redirect(env.postLoginRedirect);
-  });
+      reply.redirect(env.postLoginRedirect);
+    },
+  );
 }

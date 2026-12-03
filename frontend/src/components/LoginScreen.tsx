@@ -5,19 +5,27 @@ import { useMediaQuery } from '../lib/useMediaQuery';
 import { MOBILE_QUERY } from '../lib/responsive';
 import { useApp } from '../state/AppContext';
 
-// Codes redirected from the auth service (backend/auth/src/oidc/errorRedirect.ts)
-// when /auth/callback or /auth/dev-login can't complete the login flow.
+// Codes redirected from the auth service (backend/auth/src/oidc/loginErrors.ts
+// and callback.ts) when a login can't complete. Each names only a cause the
+// backend actually verified — e.g. NETWORK_ERROR is Cirrus's server failing
+// to reach Microsoft, never the user's own connection — plus what to do next.
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
-  INVALID_FLOW: 'Your login session expired or is invalid. Click Continue with Microsoft to try again.',
-  STATE_MISMATCH: "Login couldn't be verified. Click Continue with Microsoft to try again.",
-  NETWORK_ERROR: 'Could not reach Microsoft. Check your connection and try again.',
-  OAUTH_ERROR: 'Login was cancelled or denied by Microsoft.',
+  INVALID_FLOW: 'Your sign-in attempt expired. Click Continue with Microsoft to try again.',
+  STATE_MISMATCH: "Your sign-in attempt couldn't be verified. Click Continue with Microsoft to try again.",
+  CODE_EXPIRED: 'Your sign-in link expired or was already used. Click Continue with Microsoft to try again.',
+  NETWORK_ERROR: "Cirrus couldn't reach Microsoft's sign-in service. Try again in a moment.",
+  TOKEN_EXCHANGE_FAILED:
+    "Sign-in couldn't be completed on Cirrus's side. Try again; if it keeps happening, contact an Admin.",
+  OAUTH_ACCESS_DENIED: "Sign-in was cancelled or Microsoft denied access. If you didn't cancel, contact an Admin.",
+  OAUTH_ERROR: "Microsoft couldn't complete the sign-in. Try again; if it keeps happening, contact an Admin.",
   NOT_INVITED: 'This Microsoft account has not been invited to Cirrus. Contact an Admin for access.',
-  MISSING_CLAIMS: 'Login failed due to incomplete account data. Try again or contact an Admin.',
-  RBAC_UNAVAILABLE: 'The service is temporarily unavailable. Please try again shortly.',
-  BAD_REQUEST: 'Invalid login request.',
+  MISSING_CLAIMS: "Microsoft didn't return the account details Cirrus needs. Contact an Admin.",
+  RBAC_UNAVAILABLE: 'Cirrus is temporarily unavailable. Try again in a moment.',
+  RATE_LIMITED: 'Too many sign-in attempts. Wait a few minutes and try again.',
+  LOGIN_FAILED: "Sign-in couldn't be completed. Try again; if it keeps happening, contact an Admin.",
+  BAD_REQUEST: 'Dev login needs an email address (?email=...).',
 };
-const DEFAULT_AUTH_ERROR_MESSAGE = 'Login failed. Please try again.';
+const DEFAULT_AUTH_ERROR_MESSAGE = "Sign-in couldn't be completed. Try again; if it keeps happening, contact an Admin.";
 
 export function LoginRouteComponent() {
   const app = useApp();
@@ -27,7 +35,11 @@ export function LoginRouteComponent() {
 
   useEffect(() => {
     if (!authError) return;
-    const message = AUTH_ERROR_MESSAGES[authError] ?? DEFAULT_AUTH_ERROR_MESSAGE;
+    // hasOwn, not a bare lookup: ?authError=toString would otherwise hit
+    // Object.prototype and render a function as an empty toast.
+    const message = Object.hasOwn(AUTH_ERROR_MESSAGES, authError)
+      ? AUTH_ERROR_MESSAGES[authError]
+      : DEFAULT_AUTH_ERROR_MESSAGE;
     showToast(ref ? `${message} (Ref: ${ref})` : message, 'error');
     navigate({ to: '/', search: {}, replace: true });
   }, [authError, ref, showToast, navigate]);
