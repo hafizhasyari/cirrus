@@ -4,6 +4,39 @@ All notable changes to Cirrus are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versioning follows
 the lockstep scheme described in `CLAUDE.md`'s "Versioning" section.
 
+## [1.2.0] - 2026-12-03
+
+### Upgrade notes
+- **This release is not a drop-in upgrade: PostgreSQL moves from 17 to
+  18 and needs a one-time data migration.** `docker-compose.yml` now points
+  Postgres at a new, empty volume (`pgdata18`); starting 1.2.0 without
+  migrating first brings up an empty database. Follow the dump/restore
+  procedure in `CLAUDE.md` ("Postgres major upgrades") before starting the
+  rest of the stack. The old 17 volume (`pgdata`) is left untouched as the
+  rollback path.
+
+### Changed
+- Runtime upgrades: Node.js 24 → 26 (current LTS) for all Node services
+  and the frontend build, Go 1.26 → 1.27 for the collectors, and
+  PostgreSQL 17 → 18.
+- Dependency updates across the Go collectors (AWS, Google Cloud, Oracle,
+  Alibaba SDKs and more) and the npm workspaces (Fastify plugins, React,
+  TanStack Router, `jose`, `pg`, and more).
+- Dependabot no longer proposes major-version jumps for Node.js or for the
+  data-bearing images (PostgreSQL, Redis, Vault); those are upgraded by
+  hand with a migration plan.
+
+### Fixed
+- Signing out took two clicks — the first one left an empty Inventory page
+  showing "Unknown user". An expired session had the same problem.
+- Alibaba Cloud: a temporary network problem reaching one region no longer
+  hides the whole connection's inventory; that region is skipped and the
+  rest still load.
+- AWS: Lightsail is no longer queried in opt-in regions the account hasn't
+  enabled, which filled the logs with errors on every refresh.
+- Fixed the CI vulnerability scan (`govulncheck`), which crashed on Go
+  1.27.
+
 ## [1.1.0] - 2026-12-03
 
 ### Security
