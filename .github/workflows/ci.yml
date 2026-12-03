@@ -107,6 +107,6 @@ jobs:
         run: |
           for m in internal-kit aws gcp alibaba oci biznet; do
             echo "::group::govulncheck $m"
-            (cd "$m" && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...)
+            (cd "$m" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
             echo "::endgroup::"
           done
