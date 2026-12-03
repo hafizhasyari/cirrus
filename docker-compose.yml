@@ -15,7 +15,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -28,7 +28,13 @@ services:
       POSTGRES_USER: cirrus
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18+ images keep data at /var/lib/postgresql/<major>/docker
+      # and declare the volume at /var/lib/postgresql (17 and older used
+      # /var/lib/postgresql/data) — mounting the old path on 18 would send
+      # data to an unnamed anonymous volume. A major upgrade also needs a
+      # fresh volume plus dump/restore (data dirs aren't compatible across
+      # majors); `pgdata` (17) is kept, untouched, for rollback.
+      - pgdata18:/var/lib/postgresql
     ports:
       - "5432:5432"
     healthcheck:
@@ -41,7 +47,7 @@ services:
   # design/restore notes. Same image as `postgres` so pg_dump's version
   # always matches the server; bump both together if this ever changes.
   postgres-backup:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -57,12 +63,13 @@ services:
     volumes:
       - ./backup/postgres-entrypoint.sh:/backup/entrypoint.sh:ro
       - ./backups/postgres:/backups
-      # postgres:17-alpine bakes in `VOLUME /var/lib/postgresql/data`; this
-      # service only ever talks to postgres over the network (pg_dump -h
-      # postgres) and never touches a local data dir, so mount tmpfs here
-      # rather than let Compose silently create an unused anonymous volume.
+      # postgres:18-alpine bakes in `VOLUME /var/lib/postgresql` (17 and
+      # older: /var/lib/postgresql/data); this service only ever talks to
+      # postgres over the network (pg_dump -h postgres) and never touches a
+      # local data dir, so mount tmpfs here rather than let Compose silently
+      # create an unused anonymous volume.
       - type: tmpfs
-        target: /var/lib/postgresql/data
+        target: /var/lib/postgresql
     depends_on:
       postgres:
         condition: service_healthy
@@ -162,7 +169,7 @@ services:
   # backup/vault-entrypoint.sh for the full design/restore notes and why
   # vault-init (the unseal keys/root token) is deliberately NOT included.
   vault-backup:
-    image: alpine:3.22
+    image: alpine:3.24
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -593,7 +600,11 @@ services:
       - "traefik.http.services.cirrus.loadbalancer.server.port=80"
 
 volumes:
+  # Postgres 17 data, superseded by pgdata18 on 2026-12-03. Kept only as the
+  # rollback path for the 18 upgrade — remove (and `docker volume rm
+  # cirrus_pgdata`) once 18 has run cleanly for a while.
   pgdata:
+  pgdata18:
   vault-file:
   vault-init:
   prometheus-data:

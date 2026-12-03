@@ -20,7 +20,7 @@ export interface Infra {
 
 /**
  * Starts disposable Postgres + Vault (dev mode) containers matching the same
- * images `docker-compose.yml` uses in production (postgres:17-alpine,
+ * images `docker-compose.yml` uses in production (postgres:18-alpine,
  * hashicorp/vault:2.2.2), points this process's env vars at them, runs the
  * real migrations, and returns the containers for teardown. Deliberately
  * never touches the real running `docker-compose.yml` stack — see
@@ -28,7 +28,7 @@ export interface Infra {
  * disposable infra, not shared/live services.
  */
 export async function startInfra(): Promise<Infra> {
-  const postgres = await new PostgreSqlContainer('postgres:17-alpine')
+  const postgres = await new PostgreSqlContainer('postgres:18-alpine')
     .withDatabase('cirrus_test')
     .withUsername('cirrus')
     .withPassword('test-password')
