@@ -344,7 +344,14 @@ export function InventoryScreen({ app }: { app: CirrusApp }) {
         </div>
       )}
 
-      {showOutageBanner && <OutageBanner errors={vmErrors} onDismiss={() => setOutageDismissed(true)} />}
+      {showOutageBanner && (
+        <OutageBanner
+          errors={vmErrors}
+          anyLive={vms.some((v) => !v.stale)}
+          isAdmin={app.currentUser?.role === 'admin'}
+          onDismiss={() => setOutageDismissed(true)}
+        />
+      )}
 
       <div className="card" style={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {showSkeleton && <SkeletonRows />}

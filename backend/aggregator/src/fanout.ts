@@ -1,5 +1,6 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { ActiveConnection, VmFetchError } from '@cirrus/shared-types';
-import { CollectorError, fetchInstancesCached } from './cache/lock.js';
+import { CollectorError, describeFailure, fetchInstancesCached } from './cache/lock.js';
 import { normalizeInstance, type VmWithConnection } from './normalize.js';
 
 export interface ConnectionResult {
@@ -23,11 +24,15 @@ export function fanOutVms(
   connections: ActiveConnection[],
   forceRefresh: boolean,
   onResult: (result: ConnectionResult) => void,
+  log: FastifyBaseLogger,
 ): Promise<void> {
   return Promise.allSettled(
     connections.map(async (conn) => {
       try {
         const { instances, error } = await fetchInstancesCached(conn, forceRefresh);
+        if (error) {
+          log.warn({ connectionId: conn.connectionId, provider: conn.provider, code: error.code, detail: error.message }, 'collector fetch failed, serving stale cache');
+        }
         const vms = instances.map((instance) => normalizeInstance(instance, conn, Boolean(error)));
         onResult({
           provider: conn.provider,
@@ -38,8 +43,12 @@ export function fanOutVms(
             : {}),
         });
       } catch (err) {
-        const code = err instanceof CollectorError ? err.code : 'UPSTREAM_ERROR';
-        const message = err instanceof Error ? err.message : String(err);
+        const { code, message } = describeFailure(err);
+        if (err instanceof CollectorError) {
+          log.warn({ connectionId: conn.connectionId, provider: conn.provider, code, detail: err.message }, 'collector fetch failed, no cache to fall back on');
+        } else {
+          log.error({ err, connectionId: conn.connectionId, provider: conn.provider }, 'unexpected failure fetching a connection');
+        }
         onResult({
           provider: conn.provider,
           connectionId: conn.connectionId,

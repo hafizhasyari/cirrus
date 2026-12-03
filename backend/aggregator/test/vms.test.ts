@@ -67,6 +67,13 @@ beforeAll(async () => {
           { status: 200 },
         );
       }
+      if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-slow-fail`) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return new Response(JSON.stringify({ error: { code: 'AUTH_FAILED', message: 'invalid credentials' } }), { status: 502 });
+      }
+      if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-unauth`) {
+        return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'missing or invalid X-Internal-Secret' } }), { status: 401 });
+      }
       if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-fail`) {
         return new Response(JSON.stringify({ error: { code: 'AUTH_FAILED', message: 'invalid credentials' } }), { status: 401 });
       }
@@ -118,5 +125,26 @@ describe('GET /vms', () => {
       vms: [],
       error: { code: 'AUTH_FAILED' },
     });
+  });
+});
+
+describe('fetchInstancesCached failure reporting', () => {
+  it("gives a caller that lost the lock the winner's real error, not TIMEOUT", async () => {
+    const { fetchInstancesCached } = await import('../src/cache/lock.js');
+    const conn = { connectionId: 'conn-slow-fail', provider: 'aws', account: 'acct' } as const;
+
+    const results = await Promise.allSettled([fetchInstancesCached(conn, true), fetchInstancesCached(conn, true)]);
+
+    for (const r of results) {
+      expect(r.status).toBe('rejected');
+      expect((r as PromiseRejectedResult).reason).toMatchObject({ code: 'AUTH_FAILED' });
+    }
+  });
+
+  it("normalizes a collector's own UNAUTHORIZED (internal secret misconfigured) to UPSTREAM_ERROR", async () => {
+    const { fetchInstancesCached } = await import('../src/cache/lock.js');
+    const conn = { connectionId: 'conn-unauth', provider: 'aws', account: 'acct' } as const;
+
+    await expect(fetchInstancesCached(conn, true)).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
   });
 });

@@ -38,7 +38,7 @@ export interface CacheEntry {
   /** Set only when this entry is being served as a last-known-good fallback
    * after a live collector fetch just failed (the lock-winner's own fetch,
    * not the stampede-protection lock-loser path below, which never fails). */
-  error?: { code: CollectorErrorCode; message: string };
+  error?: { code: CollectorErrorCode | 'INTERNAL_ERROR'; message: string };
 }
 
 /** Carries a collector's classified error code (see COLLECTOR_ERROR_CODES) through Promise.allSettled. */
@@ -58,6 +58,14 @@ function cacheKey(conn: ActiveConnection) {
 function lockKey(conn: ActiveConnection) {
   return `lock:inventory:${conn.provider}:${conn.connectionId}`;
 }
+
+// Left behind briefly by a lock winner whose fetch failed with nothing
+// cached, so concurrent callers waiting on that same fetch report its real
+// error code instead of guessing TIMEOUT once the lock is released.
+function failureKey(conn: ActiveConnection) {
+  return `failure:inventory:${conn.provider}:${conn.connectionId}`;
+}
+const FAILURE_MARKER_TTL_MS = 10_000;
 
 async function fetchFromCollector(conn: ActiveConnection): Promise<CollectorInstancesResponse> {
   const baseUrl = COLLECTOR_URLS[conn.provider];
@@ -87,7 +95,9 @@ async function fetchFromCollector(conn: ActiveConnection): Promise<CollectorInst
     if (err instanceof Error && err.name === 'AbortError') {
       throw new CollectorError('TIMEOUT', `collector ${conn.provider} did not respond in time`);
     }
-    throw err;
+    // fetch() itself threw (collector container down, DNS) or a 200 body
+    // didn't parse — the collector's fault/absence, not a Cirrus bug.
+    throw new CollectorError('UPSTREAM_ERROR', `couldn't get a usable response from the ${conn.provider} collector: ${String(err)}`);
   } finally {
     clearTimeout(timeout);
   }
@@ -100,7 +110,16 @@ async function waitForLockRelease(conn: ActiveConnection): Promise<CacheEntry> {
     const cached = await redis.get(cacheKey(conn));
     if (cached) return JSON.parse(cached) as CacheEntry;
     const stillLocked = await redis.get(lockKey(conn));
-    if (!stillLocked) break;
+    if (!stillLocked) {
+      // The lock was released without filling the cache: the winner's
+      // fetch *failed* — it didn't time out. Report its real error.
+      const failure = await redis.get(failureKey(conn));
+      if (failure) {
+        const { code, message } = JSON.parse(failure) as ReturnType<typeof describeFailure>;
+        throw code === 'INTERNAL_ERROR' ? new Error(message) : new CollectorError(code, message);
+      }
+      throw new CollectorError('UPSTREAM_ERROR', `the concurrent fetch for ${conn.provider}/${conn.connectionId} failed`);
+    }
   }
   throw new CollectorError('TIMEOUT', `timed out waiting for ${conn.provider}/${conn.connectionId} cache refill`);
 }
@@ -135,21 +154,33 @@ export async function fetchInstancesCached(conn: ActiveConnection, forceRefresh:
       // dropping this connection's VMs outright (PRD §6.3 graceful
       // degradation; matches OutageBanner's "showing cached data" copy).
       // Left untouched in Redis (same fetchedAt/TTL) since this is a read,
-      // not a refresh.
-      const existing = await redis.get(cKey);
+      // not a refresh. Redis errors here are swallowed on purpose: they must
+      // never replace the collector error that actually happened.
+      const existing = await redis.get(cKey).catch(() => null);
       if (existing) {
         const entry = JSON.parse(existing) as CacheEntry;
-        const code = err instanceof CollectorError ? err.code : 'UPSTREAM_ERROR';
-        const message = err instanceof Error ? err.message : String(err);
-        return { ...entry, error: { code, message } };
+        return { ...entry, error: describeFailure(err) };
       }
+      await redis
+        .set(failureKey(conn), JSON.stringify(describeFailure(err)), { PX: FAILURE_MARKER_TTL_MS })
+        .catch(() => undefined);
       throw err;
     } finally {
-      await redis.eval(UNLOCK_SCRIPT, { keys: [lockKey(conn)], arguments: [token] });
+      // Best effort: if this fails the lock still expires on its own
+      // (LOCK_TTL_MS), and throwing here would mask the real outcome above.
+      await redis.eval(UNLOCK_SCRIPT, { keys: [lockKey(conn)], arguments: [token] }).catch(() => undefined);
     }
   }
 
   const stale = await redis.get(cKey);
   if (stale) return JSON.parse(stale) as CacheEntry;
   return waitForLockRelease(conn);
+}
+
+/** A failure as shown to clients: a collector's own classified error keeps
+ * its code and message; anything else (Redis, a bug in this service) is
+ * INTERNAL_ERROR with a generic message — the raw error is for the log. */
+export function describeFailure(err: unknown): { code: CollectorErrorCode | 'INTERNAL_ERROR'; message: string } {
+  if (err instanceof CollectorError) return { code: err.code, message: err.message };
+  return { code: 'INTERNAL_ERROR', message: "Cirrus couldn't process this connection's inventory." };
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Vm, VmStreamFrame } from '@cirrus/shared-types';
 import { streamAggregatorVms } from '../clients/aggregatorClient.js';
+import { UPSTREAM_PUBLIC_MESSAGES, UpstreamError, type UpstreamCode } from '../lib/upstreamError.js';
 import { requireAuth } from '../middleware/requireRole.js';
 
 // `vms` and `error` on a `connection` frame, and `connectionIds` on the
@@ -41,13 +42,27 @@ async function relay(req: FastifyRequest, reply: FastifyReply, path: '/vms' | '/
     'X-Request-Id': req.id,
   });
 
+  // The 200 is already on the wire, so a failure can't change the status —
+  // it's reported as a terminal `error` frame instead. Never a fake `done`:
+  // that made an aggregator outage look like a successful, empty refresh.
+  const writeError = (code: UpstreamCode) => {
+    const frame: VmStreamFrame = { type: 'error', code, message: UPSTREAM_PUBLIC_MESSAGES[code], ref: req.id.slice(0, 8) };
+    reply.raw.write(`${JSON.stringify(frame)}\n`);
+  };
+
+  let sawDone = false;
   try {
     await streamAggregatorVms(path, (frame) => {
+      if (frame.type === 'done') sawDone = true;
       reply.raw.write(`${JSON.stringify(scopeFrame(frame, req))}\n`);
     });
+    if (!sawDone) {
+      req.log.error(`aggregator ${path} stream ended without a done frame`);
+      writeError('UPSTREAM_ERROR');
+    }
   } catch (err) {
-    req.log.error(err, `failed to relay aggregator ${path} stream`);
-    reply.raw.write(`${JSON.stringify({ type: 'done', refreshedAt: new Date().toISOString() })}\n`);
+    req.log.error({ err }, `failed to relay aggregator ${path} stream`);
+    writeError(err instanceof UpstreamError ? err.code : 'UPSTREAM_ERROR');
   } finally {
     reply.raw.end();
   }

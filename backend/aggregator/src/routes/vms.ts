@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { VmStreamFrame } from '@cirrus/shared-types';
 import { fanOutVms } from '../fanout.js';
 import { getActiveConnections } from '../rbacClient.js';
@@ -11,7 +11,7 @@ function writeFrame(reply: FastifyReply, frame: VmStreamFrame) {
   }
 }
 
-async function streamVms(reply: FastifyReply, forceRefresh: boolean) {
+async function streamVms(req: FastifyRequest, reply: FastifyReply, forceRefresh: boolean) {
   // Resolve the active-connection list before hijacking the response, so an
   // RBAC-unreachable failure here still gets Fastify's normal JSON error
   // reply instead of a headers-already-sent stream failure.
@@ -35,7 +35,7 @@ async function streamVms(reply: FastifyReply, forceRefresh: boolean) {
   // between us and the client more chances to flush before the real data.
   const heartbeat = setInterval(() => writeFrame(reply, { type: 'ping' }), 1000);
   try {
-    await fanOutVms(connections, forceRefresh, (result) => writeFrame(reply, { type: 'connection', ...result }));
+    await fanOutVms(connections, forceRefresh, (result) => writeFrame(reply, { type: 'connection', ...result }), req.log);
   } finally {
     clearInterval(heartbeat);
   }
@@ -45,6 +45,6 @@ async function streamVms(reply: FastifyReply, forceRefresh: boolean) {
 }
 
 export async function registerVmRoutes(app: FastifyInstance) {
-  app.get('/vms', (req, reply) => streamVms(reply, false));
-  app.post('/vms/refresh', (req, reply) => streamVms(reply, true));
+  app.get('/vms', (req, reply) => streamVms(req, reply, false));
+  app.post('/vms/refresh', (req, reply) => streamVms(req, reply, true));
 }

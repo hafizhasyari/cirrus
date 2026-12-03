@@ -224,10 +224,11 @@ export function useCirrusApp() {
   // actually includes — `connection` frames for out-of-scope connections
   // still arrive (so the OutageBanner keeps seeing their `error`), and
   // without this guard `done` would overshoot a Viewer's smaller `total`.
-  const consumeVmStream = useCallback((streamFn: (onFrame: (f: VmStreamFrame) => void) => Promise<void>) => {
+  const consumeVmStream = useCallback(async (streamFn: (onFrame: (f: VmStreamFrame) => void) => Promise<void>) => {
     setVmProgress({ done: 0, total: 0 });
     let tracked = new Set<string>();
-    return streamFn((frame) => {
+    let streamError: Extract<VmStreamFrame, { type: 'error' }> | null = null;
+    await streamFn((frame) => {
       if (frame.type === 'start') {
         tracked = new Set(frame.connectionIds);
         setVmsByConnection((prev) => new Map([...prev].filter(([id]) => tracked.has(id))));
@@ -246,11 +247,20 @@ export function useCirrusApp() {
         }
       } else if (frame.type === 'done') {
         setVmProgress(null);
+      } else if (frame.type === 'error') {
+        // The stream itself failed (bff couldn't reach the aggregator, or
+        // it was cut off) — surfaced as a failed load by the caller below,
+        // never as a successful refresh.
+        streamError = frame;
       } else if (frame.type === 'ping') {
         // Liveness signal only, sent while a slow fetch (e.g. AWS) is still
         // in flight — no state to apply.
       }
     });
+    if (streamError) {
+      const { code, message, ref } = streamError;
+      throw new ApiError(502, code, message, ref);
+    }
   }, []);
 
   // Extracted from the bootstrap effect below so a "Retry" action can
@@ -307,6 +317,10 @@ export function useCirrusApp() {
         const msg = errorMessage(err, 'Failed to load inventory');
         setVmsLoadError(msg);
         showToast(msg, 'error');
+        // consumeVmStream set this when it started; leaving it non-null
+        // made refreshInventory treat a stream as still in flight, so the
+        // empty state's Retry silently did nothing.
+        setVmProgress(null);
       })
       .finally(() => setIsLoadingVms(false));
 

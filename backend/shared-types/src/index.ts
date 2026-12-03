@@ -87,6 +87,11 @@ export type VmStreamFrame =
   | { type: 'start'; connectionIds: string[] }
   | { type: 'connection'; provider: ProviderId; connectionId: string; vms: Vm[]; error?: VmFetchError }
   | { type: 'done'; refreshedAt: string }
+  // Terminal: the stream itself failed (bff couldn't reach the aggregator,
+  // or the stream was cut off before `done`). Consumers must treat it as a
+  // failed load — never as an empty but successful refresh. `ref` is the
+  // request id prefix to show the user.
+  | { type: 'error'; code: string; message: string; ref?: string }
   // Sent periodically while a fetch is still in flight — no state to apply,
   // just proof the connection is alive (helps any idle-timeout-based
   // buffering intermediary between the server and the client flush sooner).

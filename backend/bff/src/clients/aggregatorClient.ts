@@ -1,17 +1,28 @@
 import type { VmStreamFrame } from '@cirrus/shared-types';
 import { env } from '../env.js';
 import { requestIdStorage } from '../lib/requestContext.js';
+import { fromBadStatus, fromFetchFailure } from '../lib/upstreamError.js';
+
+// Generous on purpose: this bounds the *whole* stream, and the aggregator's
+// own slowest path (one collector's full fetch) is ~50s. Matches nginx's
+// proxy_read_timeout for /api/vms.
+const AGGREGATOR_STREAM_TIMEOUT_MS = 120_000;
 
 async function aggregatorFetch(path: string, init?: RequestInit): Promise<Response> {
   const reqId = requestIdStorage.getStore();
-  return fetch(`${env.aggregatorUrl}${path}`, {
-    ...init,
-    headers: {
-      'x-internal-secret': env.internalSharedSecret,
-      ...(reqId ? { 'x-request-id': reqId } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  });
+  try {
+    return await fetch(`${env.aggregatorUrl}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(AGGREGATOR_STREAM_TIMEOUT_MS),
+      headers: {
+        'x-internal-secret': env.internalSharedSecret,
+        ...(reqId ? { 'x-request-id': reqId } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (err) {
+    throw fromFetchFailure(`aggregator ${path}`, err);
+  }
 }
 
 /** Reads the Aggregator's NDJSON stream (one JSON frame per line) and invokes
@@ -21,7 +32,7 @@ export async function streamAggregatorVms(
   onFrame: (frame: VmStreamFrame) => void,
 ): Promise<void> {
   const res = await aggregatorFetch(path, path === '/vms/refresh' ? { method: 'POST' } : undefined);
-  if (!res.ok || !res.body) throw new Error(`Aggregator ${path} responded ${res.status}`);
+  if (!res.ok || !res.body) throw fromBadStatus(`aggregator ${path}`, res.status);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
