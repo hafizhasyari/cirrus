@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -75,9 +75,9 @@ func newECSClient(cred credentials.Credential, region string) (*ecs20140526.Clie
 }
 
 // describeAllInstances pages through DescribeInstances for one region,
-// returning the raw error unclassified so the caller can tell a timeout
-// (skip this region gracefully) apart from a real failure (classify and
-// propagate) — see the timeout check in FetchInstances below.
+// returning the raw error unclassified so the caller can tell a transport
+// failure (skip this region gracefully) apart from an API error (classify
+// and propagate) — see isTransportError and its use in FetchInstances.
 func describeAllInstances(client *ecs20140526.Client, region string) ([]*ecs20140526.DescribeInstancesResponseBodyInstancesInstance, error) {
 	var all []*ecs20140526.DescribeInstancesResponseBodyInstancesInstance
 	for page := int32(1); ; page++ {
@@ -168,6 +168,8 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	var all []*ecs20140526.DescribeInstancesResponseBodyInstancesInstance
 	regionByInstance := make(map[string]string)
 	disksByInstance := make(map[string][]collectorkit.Disk)
+	skippedRegions := 0
+	var firstSkipErr error
 
 	var g errgroup.Group
 	for _, region := range regions {
@@ -180,9 +182,21 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 
 			insts, err := describeAllInstances(client, region)
 			if err != nil {
-				var netErr net.Error
-				if errors.As(err, &netErr) && netErr.Timeout() {
-					log.Printf("alibaba collector: region %s timed out, skipping", region)
+				// No answer ever came back from this region's endpoint
+				// (timeout, connection reset, DNS, TLS) — a transient
+				// network problem with one region, not with the AccessKey.
+				// Skip just this region, like AWS does, instead of failing
+				// every other region's inventory along with it. An actual
+				// API answer (*tea.SDKError — rejected key, missing
+				// permission) still fails the fetch: it applies everywhere.
+				if isTransportError(err) {
+					log.Printf("alibaba collector: region %s unreachable, skipping: %v", region, err)
+					mu.Lock()
+					skippedRegions++
+					if firstSkipErr == nil {
+						firstSkipErr = err
+					}
+					mu.Unlock()
 					return nil
 				}
 				return classifyAlibabaErr(err)
@@ -221,6 +235,11 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	}
 	if err := g.Wait(); err != nil {
 		return nil, err
+	}
+	// Every region unreachable isn't an empty account — report it rather
+	// than a 200 with no instances that would be cached as fresh data.
+	if len(regions) > 0 && skippedRegions == len(regions) {
+		return nil, classifyAlibabaErr(firstSkipErr)
 	}
 
 	result := make([]collectorkit.Instance, 0, len(all))
@@ -266,4 +285,18 @@ func classifyAlibabaErr(err error) error {
 		return fmt.Errorf("%w: %w", ErrPermissionDenied, apiErr)
 	}
 	return fmt.Errorf("%w: %w", ErrUpstream, apiErr)
+}
+
+// isTransportError reports whether err means no response ever came back
+// from Alibaba — connection reset/refused, DNS, TLS, or a timeout. The
+// tea SDK surfaces those as the raw *url.Error from net/http, whereas any
+// actual API answer (a rejected AccessKey, a missing permission, throttling)
+// arrives as a *tea.SDKError.
+func isTransportError(err error) bool {
+	var sdkErr *tea.SDKError
+	if errors.As(err, &sdkErr) {
+		return false
+	}
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
 }
