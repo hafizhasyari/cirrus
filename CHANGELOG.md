@@ -4,6 +4,63 @@ All notable changes to Cirrus are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versioning follows
 the lockstep scheme described in `CLAUDE.md`'s "Versioning" section.
 
+## [1.1.0] - 2026-12-03
+
+### Security
+- Patched every known vulnerability in code that ships to production,
+  found by a full dependency audit (npm, Go modules, container images):
+  `@azure/msal-node` 5 → 7 (auth-code-flow parameter disclosure), plus
+  `undici`, `ws`, `zod`, `fastify`, `fast-uri`, `ip-address`, `seroval`,
+  `vite`, and Go `x/net`/`x/crypto`/`x/text`/`grpc`/`otel`.
+- Upgraded HashiCorp Vault 2.0.4 → 2.2.2 (the 2.0 line no longer receives
+  security patches) and Prometheus v3.7.3 → v3.16.0.
+- CI now fails on high-severity advisories in production dependencies
+  (`npm audit`) and on reachable Go vulnerabilities (`govulncheck`), and
+  Dependabot proposes weekly dependency updates.
+
+### Added
+- Search the inventory by private or public IP address, and copy any IP
+  with one click from the table or the VM detail drawer.
+- Error messages for unexpected failures now include a short **Ref** code
+  that support can match to the exact server log entry.
+- Connections whose credentials are valid but missing a permission (IAM
+  policy, OCI policy, disabled API) are now reported separately from
+  rejected credentials, so Admins know whether to fix the key or the policy.
+- One Telegram summary per scheduled health check listing connections that
+  couldn't be checked because of an infrastructure problem.
+
+### Fixed
+- Signing in with Microsoft failed after the msal-node upgrade (the ID
+  token's nonce wasn't passed back for validation); it also wrongly showed
+  "Could not reach Microsoft".
+- Sign-in errors now state their real cause (expired sign-in link, Cirrus
+  unavailable, access denied, too many attempts, …) and never show raw JSON
+  in the browser.
+- A backend outage no longer looks like every user being logged out, and a
+  failed inventory refresh no longer reports "Inventory refreshed" with an
+  empty table.
+- A collector outage or provider timeout no longer marks connections as
+  broken (which also hid their VMs); only rejected credentials or missing
+  permissions change a connection's status. Testing unsaved values in the
+  edit drawer no longer changes the saved connection's status either.
+- AWS: a region blocked by an organization policy no longer fails the whole
+  inventory. OCI: a compartment-scoped policy no longer hides every VM, and
+  a fully failed fetch is reported instead of showing an empty inventory.
+  GCP: Test Connection no longer passes when the service account can't list
+  instances, and edited connection settings take effect immediately.
+- Several failure toasts appeared green (styled as success); they are now
+  red. An expired session now returns you to the login screen.
+- After a failed first inventory load, Retry works again.
+- The inventory table now shows every matching VM instead of stopping at
+  the first 100.
+- Duplicate emails, deleted records, and credential-store outages return
+  clear errors instead of a generic server error.
+
+### Changed
+- Scheduled connection health checks now run at fixed local times (e.g.
+  00:00/06:00/12:00/18:00 WIB for the 6-hour default) instead of drifting
+  with container restart time.
+
 ## [1.0.4] - 2026-09-21
 
 ### Security
