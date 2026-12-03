@@ -84,6 +84,9 @@ export async function registerOidcRoutes(app: FastifyInstance) {
       // on a transient network error, the cookie (still within its 10-minute
       // maxAge) needs to survive so a hard-refresh of this same callback URL
       // can genuinely retry rather than dying on a missing-cookie check.
+      // nonce must be passed back here: since msal-node 7.1 the ID token's
+      // nonce claim is validated strictly, and a nonce sent in /login's
+      // auth URL with none supplied here is rejected as nonceMismatch.
       let tokenResponse;
       try {
         tokenResponse = await acquireTokenWithRetry({
@@ -91,8 +94,10 @@ export async function registerOidcRoutes(app: FastifyInstance) {
           scopes: SCOPES,
           redirectUri: env.redirectUri,
           codeVerifier: flow.verifier,
+          nonce: flow.nonce,
         });
-      } catch {
+      } catch (err) {
+        req.log.warn({ err }, 'token exchange with Microsoft failed');
         return redirectWithError(reply, 'NETWORK_ERROR');
       }
 

@@ -58,6 +58,11 @@ describe('GET /callback', () => {
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toBe('http://localhost:5173/');
     expect(res.cookies.some((c) => c.name === 'cirrus_session')).toBe(true);
+    // msal-node >=7.1 rejects the ID token (nonceMismatch) if the nonce sent
+    // in /login's auth URL isn't passed back to acquireTokenByCode.
+    expect(msalClient.acquireTokenByCode).toHaveBeenCalledWith(
+      expect.objectContaining({ nonce: 'fake-state-nonce', codeVerifier: 'fake-verifier' }),
+    );
     expect(fetch).toHaveBeenCalledWith(
       'http://rbac.test.invalid/internal/upsert-on-login',
       expect.objectContaining({ method: 'POST' }),
