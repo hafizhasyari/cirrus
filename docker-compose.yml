@@ -15,7 +15,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -41,7 +41,7 @@ services:
   # design/restore notes. Same image as `postgres` so pg_dump's version
   # always matches the server; bump both together if this ever changes.
   postgres-backup:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     logging: *default-logging
     deploy:
@@ -162,7 +162,7 @@ services:
   # backup/vault-entrypoint.sh for the full design/restore notes and why
   # vault-init (the unseal keys/root token) is deliberately NOT included.
   vault-backup:
-    image: alpine:3.22
+    image: alpine:3.24
     restart: unless-stopped
     logging: *default-logging
     deploy:
