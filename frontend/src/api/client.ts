@@ -1,6 +1,7 @@
 import type {
   AppConfig,
   AuthenticatedUser,
+  CollectorErrorCode,
   Connection,
   ProviderId,
   ProviderWithFieldDefs,
@@ -126,7 +127,7 @@ export const updateConnection = (
 export const deleteConnection = (id: string) => request<void>(`/api/connections/${id}`, { method: 'DELETE' });
 
 export const testConnection = (id: string, config?: Record<string, unknown>) =>
-  request<{ result: 'success' } | { result: 'failure'; message: string }>(`/api/connections/${id}/test`, {
+  request<{ result: 'success' } | { result: 'failure'; code?: CollectorErrorCode; message: string }>(`/api/connections/${id}/test`, {
     method: 'POST',
     ...(config ? { body: JSON.stringify({ config }) } : {}),
   });

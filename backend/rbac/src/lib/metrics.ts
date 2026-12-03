@@ -40,7 +40,7 @@ export const connectionsByStatus = new client.Gauge({
 // scheduled pass — so this captures both trigger sources.
 export const connectionCheckTotal = new client.Counter({
   name: 'cirrus_connection_check_total',
-  help: 'Total connection health checks run, labeled by provider, trigger source, and result.',
+  help: 'Total connection health checks run, labeled by provider, trigger source, and result ("success" or the failure\'s collector error code).',
   labelNames: ['provider', 'source', 'result'] as const,
   registers: [register],
 });

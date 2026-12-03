@@ -150,7 +150,16 @@ export async function registerInternalRoutes(app: FastifyInstance) {
     let config = row.config as Record<string, unknown>;
     if (row.secretRef) {
       const secret = await readSecret(row.secretRef);
-      if (secret) config = { ...config, ...secret };
+      if (!secret) {
+        // The row says a secret exists but Vault has none (e.g. Vault data
+        // loss). Serving config without it would make the collector report
+        // AUTH_FAILED — blaming the Admin's credentials for a Cirrus-side
+        // problem — so fail loudly here instead.
+        req.log.error({ connectionId: row.id, secretRef: row.secretRef }, 'connection secret missing from Vault');
+        reply.code(500);
+        return { error: { code: 'SECRET_UNAVAILABLE', message: "this connection's stored secret is missing" } };
+      }
+      config = { ...config, ...secret };
     }
 
     // A manual /test call testing currently-typed-but-unsaved values (see

@@ -181,3 +181,93 @@ describe('error mapping for client-triggerable database and Vault failures', () 
     expect(await readSecret(`cirrus/connections/${created.id}`)).toBeNull();
   });
 });
+
+describe('connection checks only persist verdicts about the stored credentials', () => {
+  /** Answers the aws collector's /test with the given envelope; everything
+   * else (Vault) goes through untouched. */1
+  function stubAwsCollector(status: number, body: unknown) {
+    const realFetch = globalThis.fetch;
+    return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(process.env.AWS_COLLECTOR_URL!)) {
+        return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+      }
+      return realFetch(input, init);
+    });
+  }
+
+  async function newConnection(account: string) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/connections',
+      headers: HEADERS,
+      payload: { provider: 'aws', account, identifier: account, config: { accessKeyId: 'AKIA', secretAccessKey: 's' } },
+    });
+    return res.json() as { id: string };
+  }
+
+  async function statusOf(id: string) {
+    const list = (await app.inject({ method: 'GET', url: '/connections', headers: HEADERS })).json();
+    return list.find((c: { id: string }) => c.id === id) as { status: string; lastChecked: string };
+  }
+
+  it('leaves the status alone when the collector is unreachable, with a Cirrus-side message', async () => {
+    const { id } = await newConnection('check-collector-down');
+    // AWS_COLLECTOR_URL points at an unresolvable host in setup.ts.
+    const res = await app.inject({ method: 'POST', url: `/connections/${id}/test`, headers: HEADERS });
+    expect(res.json()).toMatchObject({ result: 'failure', code: 'UPSTREAM_ERROR' });
+    expect(res.json().message).toMatch(/couldn't reach its AWS collector/);
+    expect(res.json().message).not.toMatch(/TypeError|fetch failed/);
+    expect(await statusOf(id)).toMatchObject({ status: 'pending', lastChecked: 'never' });
+  });
+
+  it('marks the connection as error when the provider rejects the credentials', async () => {
+    const { id } = await newConnection('check-auth-failed');
+    const spy = stubAwsCollector(502, { error: { code: 'AUTH_FAILED', message: 'credentials rejected: InvalidClientTokenId' } });
+    try {
+      const res = await app.inject({ method: 'POST', url: `/connections/${id}/test`, headers: HEADERS });
+      expect(res.json()).toMatchObject({ result: 'failure', code: 'AUTH_FAILED', message: 'credentials rejected: InvalidClientTokenId' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await statusOf(id)).status).toBe('error');
+  });
+
+  it('does not persist the result of testing typed-but-unsaved values', async () => {
+    const { id } = await newConnection('check-unsaved');
+    const spy = stubAwsCollector(502, { error: { code: 'AUTH_FAILED', message: 'credentials rejected' } });
+    try {
+      await app.inject({
+        method: 'POST',
+        url: `/connections/${id}/test`,
+        headers: HEADERS,
+        payload: { config: { accessKeyId: 'AKIA', secretAccessKey: 'typo' } },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statusOf(id)).toMatchObject({ status: 'pending', lastChecked: 'never' });
+  });
+
+  it("normalizes the collector's own UNAUTHORIZED into a Cirrus-side error, never AUTH_FAILED", async () => {
+    const { id } = await newConnection('check-collector-unauthorized');
+    const spy = stubAwsCollector(401, { error: { code: 'UNAUTHORIZED', message: 'missing or invalid X-Internal-Secret' } });
+    try {
+      const res = await app.inject({ method: 'POST', url: `/connections/${id}/test`, headers: HEADERS });
+      expect(res.json().code).toBe('UPSTREAM_ERROR');
+      expect(res.json().message).not.toMatch(/X-Internal-Secret/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await statusOf(id)).status).toBe('pending');
+  });
+
+  it('refuses to serve a connection config whose Vault secret has gone missing', async () => {
+    const { id } = await newConnection('check-secret-missing');
+    const { deleteSecret } = await import('../src/lib/vault.js');
+    await deleteSecret(`cirrus/connections/${id}`);
+    const res = await app.inject({ method: 'GET', url: `/internal/connections/${id}`, headers: AWS_COLLECTOR_HEADERS });
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error.code).toBe('SECRET_UNAVAILABLE');
+  });
+});

@@ -50,11 +50,40 @@ export async function notifyConnectionStatusChange(
 
   let text: string | null = null;
   if (newStatus === 'error') {
-    text = `🔴 Cirrus: ${conn.provider.toUpperCase()} connection "${conn.account}" (${conn.id}) just failed its scheduled health check.\n${message}`;
+    // Only credential/permission problems reach 'error' now (see
+    // connectionCheck.ts), so the alert can say what needs fixing.
+    text = `🔴 Cirrus: ${conn.provider.toUpperCase()} connection "${conn.account}" (${conn.id}) — its credentials or permissions were rejected on the scheduled health check; an Admin needs to update them.\n${message}`;
   } else if (newStatus === 'active' && previousStatus === 'error') {
     text = `✅ Cirrus: ${conn.provider.toUpperCase()} connection "${conn.account}" (${conn.id}) recovered on its scheduled health check.`;
   }
   if (!text) return;
 
   await sendMessage(text);
+}
+
+export interface UnavailableCheckGroup {
+  provider: string;
+  code: string;
+  count: number;
+  /** One representative Admin-facing message from the group. */
+  message: string;
+}
+
+// One message per scheduled pass, sent only when at least one connection
+// couldn't be checked for a reason that isn't its credentials' fault
+// (collector down, provider timeout/throttling, Cirrus-internal failure).
+// Those no longer flip a connection's status (see connectionCheck.ts), so
+// without this an outage of e.g. a whole collector would go unnoticed;
+// grouped per provider+code rather than per connection so one collector
+// outage covering many connections is a single line, not a flood. Repeats
+// every pass for as long as the problem lasts — unlike the transition-only
+// status alert above — since there's no stored state to transition.
+export async function notifyCheckUnavailableSummary(groups: UnavailableCheckGroup[]): Promise<void> {
+  if (groups.length === 0 || !configured()) return;
+  const lines = groups.map(
+    (g) => `• ${g.provider.toUpperCase()}: ${g.count} connection${g.count === 1 ? '' : 's'} (${g.code}) — ${g.message}`,
+  );
+  await sendMessage(
+    `⚠️ Cirrus: some connections couldn't be checked on this scheduled pass (status left unchanged).\n${lines.join('\n')}`,
+  );
 }

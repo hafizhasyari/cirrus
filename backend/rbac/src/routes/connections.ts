@@ -209,8 +209,10 @@ export async function registerConnectionRoutes(app: FastifyInstance) {
     }
 
     try {
-      const result = await runConnectionCheck(conn, { actorUserId, source: 'manual', testToken });
-      return result.success ? { result: 'success' as const } : { result: 'failure' as const, message: result.message };
+      const result = await runConnectionCheck(conn, { actorUserId, source: 'manual', testToken, log: req.log });
+      return result.success
+        ? { result: 'success' as const }
+        : { result: 'failure' as const, code: result.code, message: result.message };
     } finally {
       if (testToken) clearTestOverride(conn.id);
     }

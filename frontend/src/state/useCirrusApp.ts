@@ -22,6 +22,7 @@ import { MASKED_PLACEHOLDER, validateConnectionFields, validateUserForm } from '
 import { router } from '../router';
 import type {
   AuthenticatedUser,
+  CollectorErrorCode,
   Connection,
   ProviderId,
   ProviderWithFieldDefs,
@@ -68,6 +69,10 @@ function useLatestRef<T>(value: T) {
 function errorMessage(err: unknown, fallback: string): string {
   const message = err instanceof ApiError && err.message ? err.message : fallback;
   return withRef(message, err);
+}
+
+function isCredentialProblem(code: CollectorErrorCode | undefined): boolean {
+  return code === 'AUTH_FAILED' || code === 'PERMISSION_DENIED';
 }
 
 /** Appends the request's Ref to messages for unexpected failures (5xx or an
@@ -515,9 +520,14 @@ export function useCirrusApp() {
       const result = await testConnection(id);
       setWizardResult(result.result);
       setWizardFailureMessage(result.result === 'failure' ? result.message : null);
-      setConnections((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, status: result.result === 'success' ? 'active' : 'error' } : c)),
-      );
+      // Mirrors rbac's connectionCheck.ts: only a verdict about the
+      // credentials themselves changes the stored status — a check that
+      // couldn't run (collector down, timeout) leaves it as it was.
+      const nextStatus =
+        result.result === 'success' ? 'active' : isCredentialProblem(result.code) ? 'error' : null;
+      if (nextStatus) {
+        setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, status: nextStatus } : c)));
+      }
     } catch (err) {
       showToast(errorMessage(err, 'Test failed'));
     } finally {
@@ -627,12 +637,12 @@ export function useCirrusApp() {
     setEditTesting(true);
     setEditTested(false);
     try {
+      // Tests the currently-typed (possibly unsaved) values, which rbac
+      // deliberately never persists — so the connection's stored status
+      // isn't touched here either.
       const result = await testConnection(id, editFieldValuesRef.current);
       setEditTested(result.result === 'success');
-      setConnections((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, status: result.result === 'success' ? 'active' : 'error' } : c)),
-      );
-      if (result.result === 'failure') showToast(result.message);
+      if (result.result === 'failure') showToast(result.message, 'error');
     } catch (err) {
       showToast(errorMessage(err, 'Test failed'));
     } finally {
