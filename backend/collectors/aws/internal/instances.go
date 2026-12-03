@@ -60,27 +60,31 @@ func FetchInstances(ctx context.Context, raw json.RawMessage) ([]collectorkit.In
 	}
 	ec2Base := ec2.NewFromConfig(base)
 
-	// Kicked off now, joined at the very end — Lightsail's own region
-	// discovery + fan-out runs the entire time the EC2 sweep below runs, so
-	// it doesn't add to the wall-clock budget on top of EC2's.
-	lightsailCh := make(chan []collectorkit.Instance, 1)
-	go func() {
-		lightsailCh <- fetchLightsailInstances(ctx, base)
-	}()
-
 	// DescribeRegions doubles as the earliest possible credential-rejection
 	// signal — matches RBAC's own advertised AWS test-connection checklist.
+	// Without AllRegions it returns only the regions *enabled* for this
+	// account, which also scopes the Lightsail sweep below.
 	regionsOut, err := ec2Base.DescribeRegions(ctx, &ec2.DescribeRegionsInput{})
 	if err != nil {
 		return nil, classifyAWSErr(err)
 	}
 
 	var regions []string
+	enabledRegions := make(map[string]bool)
 	for _, r := range regionsOut.Regions {
 		if r.RegionName != nil {
 			regions = append(regions, *r.RegionName)
+			enabledRegions[*r.RegionName] = true
 		}
 	}
+
+	// Kicked off now, joined at the very end — Lightsail's own region
+	// discovery + fan-out runs the entire time the EC2 sweep below runs, so
+	// it doesn't add to the wall-clock budget on top of EC2's.
+	lightsailCh := make(chan []collectorkit.Instance, 1)
+	go func() {
+		lightsailCh <- fetchLightsailInstances(ctx, base, enabledRegions)
+	}()
 
 	var mu sync.Mutex
 	var allInstances []ec2types.Instance

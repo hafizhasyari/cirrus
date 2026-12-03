@@ -27,7 +27,13 @@ const lightsailRegionTimeout = 15 * time.Second
 // treated as "nothing to add" rather than a fetch failure, so an EC2-only
 // connection keeps working exactly as it did before Lightsail support
 // existed.
-func fetchLightsailInstances(ctx context.Context, base aws.Config) []collectorkit.Instance {
+//
+// enabledRegions (from EC2's DescribeRegions) limits the sweep to regions
+// enabled for this account: GetRegions lists every Lightsail region,
+// including opt-in regions the account never enabled (e.g. ap-east-1,
+// ap-southeast-5, eu-south-2), where IAM credentials aren't recognized and
+// every call fails with UnrecognizedClientException — on every refresh.
+func fetchLightsailInstances(ctx context.Context, base aws.Config, enabledRegions map[string]bool) []collectorkit.Instance {
 	client := lightsail.NewFromConfig(base)
 
 	regionsOut, err := client.GetRegions(ctx, &lightsail.GetRegionsInput{})
@@ -45,11 +51,7 @@ func fetchLightsailInstances(ctx context.Context, base aws.Config) []collectorki
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(16)
-	for _, r := range regionsOut.Regions {
-		region := string(r.Name)
-		if region == "" {
-			continue
-		}
+	for _, region := range lightsailRegionsToScan(regionsOut.Regions, enabledRegions) {
 		g.Go(func() error {
 			regionCtx, cancel := context.WithTimeout(gctx, lightsailRegionTimeout)
 			defer cancel()
@@ -98,4 +100,17 @@ func describeAllLightsailInstances(ctx context.Context, client *lightsail.Client
 		pageToken = page.NextPageToken
 	}
 	return out, nil
+}
+
+// lightsailRegionsToScan returns the Lightsail regions that are also enabled
+// for the account, in GetRegions order.
+func lightsailRegionsToScan(regions []lightsailtypes.Region, enabledRegions map[string]bool) []string {
+	var out []string
+	for _, r := range regions {
+		name := string(r.Name)
+		if name != "" && enabledRegions[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }
