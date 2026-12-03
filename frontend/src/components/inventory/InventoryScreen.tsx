@@ -253,7 +253,7 @@ export function InventoryScreen({ app }: { app: CirrusApp }) {
 
   const rows: VmRowView[] = useMemo(
     () =>
-      displayVms.slice(0, 100).map((v) => {
+      displayVms.map((v) => {
         const sm = STATUS_META[v.status];
         return {
           ...v,
