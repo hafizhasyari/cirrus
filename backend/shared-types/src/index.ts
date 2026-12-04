@@ -37,6 +37,10 @@ export interface Vm {
   /** True when this record is a last-known-good cache fallback served because
    * the provider's live fetch just failed (collector down/timed out/etc.). */
   stale?: boolean;
+  /** When the data shown for a `stale` record was actually fetched (ISO
+   * datetime) — the cache keeps it up to 24h, so its age is worth showing.
+   * Set only together with `stale`. */
+  lastUpdated?: string;
   /** Sub-service within `provider` — e.g. AWS's `'lightsail'` vs. plain EC2
    * (omitted). Omitted for every other case today. */
   service?: string;
@@ -85,7 +89,19 @@ export interface VmFetchError {
  * that connection's fetch settles instead of waiting for every provider. */
 export type VmStreamFrame =
   | { type: 'start'; connectionIds: string[] }
-  | { type: 'connection'; provider: ProviderId; connectionId: string; vms: Vm[]; error?: VmFetchError }
+  // One connection's VMs. Sent once, or — when only an older cached copy
+  // exists — twice: first with `revalidating: true` (the cached copy, shown
+  // immediately while it is refetched), then a final frame without it.
+  // `fetchedAt` (ISO) is when the data in this frame was fetched.
+  | {
+      type: 'connection';
+      provider: ProviderId;
+      connectionId: string;
+      vms: Vm[];
+      error?: VmFetchError;
+      fetchedAt?: string;
+      revalidating?: boolean;
+    }
   | { type: 'done'; refreshedAt: string }
   // Terminal: the stream itself failed (bff couldn't reach the aggregator,
   // or the stream was cut off before `done`). Consumers must treat it as a

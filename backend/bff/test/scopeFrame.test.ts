@@ -31,6 +31,8 @@ describe('scopeFrame', () => {
       connectionId: 'conn-1',
       vms: [{ id: 'vm-1', connectionId: 'conn-1' }] as never[],
       error: { provider: 'aws' as const, connectionId: 'conn-1', code: 'TIMEOUT', message: 'timed out' },
+      fetchedAt: '2026-12-04T00:00:00.000Z',
+      revalidating: true,
     };
     const scoped = scopeFrame(frame, fakeRequest({ role: 'admin', connectionIds: [] }));
     expect(scoped).toEqual({ ...frame, vms: [{ id: 'vm-1' }] });
@@ -47,15 +49,16 @@ describe('scopeFrame', () => {
     expect(scoped).toEqual({ ...frame, vms: [{ id: 'vm-1' }] });
   });
 
-  it('hides VMs and errors from a viewer not assigned to that connection', () => {
+  it('hides VMs, errors and fetch time from a viewer not assigned to that connection', () => {
     const frame = {
       type: 'connection' as const,
       provider: 'aws' as const,
       connectionId: 'conn-1',
       vms: [{ id: 'vm-1', connectionId: 'conn-1' }] as never[],
       error: { provider: 'aws' as const, connectionId: 'conn-1', code: 'TIMEOUT', message: 'timed out' },
+      fetchedAt: '2026-12-04T00:00:00.000Z',
     };
     const scoped = scopeFrame(frame, fakeRequest({ role: 'viewer', connectionIds: ['conn-2'] }));
-    expect(scoped).toEqual({ ...frame, vms: [], error: undefined });
+    expect(scoped).toStrictEqual({ ...frame, vms: [], error: undefined, fetchedAt: undefined });
   });
 });

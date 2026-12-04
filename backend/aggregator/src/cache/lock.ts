@@ -10,11 +10,15 @@ import { COLLECTOR_URLS, env } from '../env.js';
 import { requestIdStorage } from '../lib/requestContext.js';
 import { redis } from './redisClient.js';
 
-// PRD §6.1: Redis caches fetch results with a short TTL (2-5 min soft freshness).
-// SOFT_TTL_MS governs "is this still fresh enough to skip a refetch"; HARD_TTL_MS
-// is the outer safety net a stale entry is served under while a refill is locked.
+// PRD §6.1: SOFT_TTL_MS governs "is this still fresh enough to skip a
+// refetch". HARD_TTL_MS is how long a last-known-good entry is kept at all:
+// past SOFT_TTL_MS it is no longer trusted as current, but it is still
+// shown instantly while a refetch runs (stale-while-revalidate, see
+// fanout.ts) and served as the fallback when that refetch fails. Long on
+// purpose (24h) so the first visit of the day still renders instantly
+// instead of waiting on every provider's full fetch.
 const SOFT_TTL_MS = 3 * 60 * 1000;
-const HARD_TTL_MS = 15 * 60 * 1000;
+const HARD_TTL_MS = 24 * 60 * 60 * 1000;
 // Real provider API calls (multi-region AssumeRole+DescribeInstances, WIF
 // token exchange + impersonation) don't fit in the old 5s stub-era budget.
 // LOCK_TTL_MS/COLD_START_MAX_WAIT_MS are raised alongside COLLECTOR_TIMEOUT_MS
@@ -111,6 +115,10 @@ async function waitForLockRelease(conn: ActiveConnection): Promise<CacheEntry> {
     if (cached) return JSON.parse(cached) as CacheEntry;
     const stillLocked = await redis.get(lockKey(conn));
     if (!stillLocked) {
+      // The winner may have filled the cache and unlocked between the two
+      // reads above — check once more before concluding it failed.
+      const filled = await redis.get(cacheKey(conn));
+      if (filled) return JSON.parse(filled) as CacheEntry;
       // The lock was released without filling the cache: the winner's
       // fetch *failed* — it didn't time out. Report its real error.
       const failure = await redis.get(failureKey(conn));
@@ -125,19 +133,68 @@ async function waitForLockRelease(conn: ActiveConnection): Promise<CacheEntry> {
 }
 
 /**
+ * A caller that lost the lock while an older entry is cached waits for the
+ * winner's refetch instead of returning the old entry right away — so two
+ * people loading or refreshing at once both end up with the fresh data,
+ * rather than one of them silently keeping stale rows. If the winner fails
+ * (or never finishes), the old entry is returned tagged with that failure,
+ * exactly like the winner's own fallback.
+ */
+async function waitForNewerEntry(conn: ActiveConnection, old: CacheEntry): Promise<CacheEntry> {
+  const newer = async () => {
+    const cached = await redis.get(cacheKey(conn));
+    if (!cached) return null;
+    const entry = JSON.parse(cached) as CacheEntry;
+    return entry.fetchedAt > old.fetchedAt ? entry : null;
+  };
+
+  const deadline = Date.now() + COLD_START_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, COLD_START_POLL_MS));
+    const fresh = await newer();
+    if (fresh) return fresh;
+    const stillLocked = await redis.get(lockKey(conn));
+    if (!stillLocked) {
+      // Same fill-then-unlock race as waitForLockRelease.
+      const filled = await newer();
+      if (filled) return filled;
+      const failure = await redis.get(failureKey(conn));
+      return {
+        ...old,
+        error: failure
+          ? (JSON.parse(failure) as ReturnType<typeof describeFailure>)
+          : { code: 'UPSTREAM_ERROR', message: `the concurrent refresh for ${conn.provider}/${conn.connectionId} failed` },
+      };
+    }
+  }
+  return { ...old, error: { code: 'TIMEOUT', message: `timed out waiting for ${conn.provider}/${conn.connectionId} cache refresh` } };
+}
+
+/**
+ * The cached entry for one connection, if any, and whether it is still
+ * within SOFT_TTL_MS. Lets fanout.ts show an older entry immediately and
+ * then refetch, instead of blocking on the refetch.
+ */
+export async function readCachedEntry(conn: ActiveConnection): Promise<{ entry: CacheEntry; fresh: boolean } | null> {
+  const cached = await redis.get(cacheKey(conn));
+  if (!cached) return null;
+  const entry = JSON.parse(cached) as CacheEntry;
+  return { entry, fresh: Date.now() - entry.fetchedAt < SOFT_TTL_MS };
+}
+
+/**
  * Cache-stampede-protected fetch for one (provider, connection). Mirrors PRD §6.1's
  * literal "SET NX PX" lock: only one caller re-fetches from the collector while
- * others get the last known-good data ("pakai data lama sebentar").
+ * others wait for its result, falling back to the last known-good data if it
+ * fails. Showing old data *during* the refetch ("pakai data lama sebentar")
+ * is fanout.ts's job, which sends it to the client before calling this.
  */
 export async function fetchInstancesCached(conn: ActiveConnection, forceRefresh: boolean): Promise<CacheEntry> {
   const cKey = cacheKey(conn);
 
   if (!forceRefresh) {
-    const cached = await redis.get(cKey);
-    if (cached) {
-      const entry = JSON.parse(cached) as CacheEntry;
-      if (Date.now() - entry.fetchedAt < SOFT_TTL_MS) return entry;
-    }
+    const cached = await readCachedEntry(conn);
+    if (cached?.fresh) return cached.entry;
   }
 
   const token = randomUUID();
@@ -150,20 +207,22 @@ export async function fetchInstancesCached(conn: ActiveConnection, forceRefresh:
       await redis.set(cKey, JSON.stringify(entry), { PX: HARD_TTL_MS });
       return entry;
     } catch (err) {
+      // Written before the lock is released (finally below), so callers
+      // waiting on this fetch report its real error. Redis errors here are
+      // swallowed on purpose: they must never replace the collector error
+      // that actually happened.
+      const failure = describeFailure(err);
+      await redis.set(failureKey(conn), JSON.stringify(failure), { PX: FAILURE_MARKER_TTL_MS }).catch(() => undefined);
       // The refetch failed — fall back to whatever's still cached rather than
       // dropping this connection's VMs outright (PRD §6.3 graceful
       // degradation; matches OutageBanner's "showing cached data" copy).
       // Left untouched in Redis (same fetchedAt/TTL) since this is a read,
-      // not a refresh. Redis errors here are swallowed on purpose: they must
-      // never replace the collector error that actually happened.
+      // not a refresh.
       const existing = await redis.get(cKey).catch(() => null);
       if (existing) {
         const entry = JSON.parse(existing) as CacheEntry;
-        return { ...entry, error: describeFailure(err) };
+        return { ...entry, error: failure };
       }
-      await redis
-        .set(failureKey(conn), JSON.stringify(describeFailure(err)), { PX: FAILURE_MARKER_TTL_MS })
-        .catch(() => undefined);
       throw err;
     } finally {
       // Best effort: if this fails the lock still expires on its own
@@ -173,7 +232,7 @@ export async function fetchInstancesCached(conn: ActiveConnection, forceRefresh:
   }
 
   const stale = await redis.get(cKey);
-  if (stale) return JSON.parse(stale) as CacheEntry;
+  if (stale) return waitForNewerEntry(conn, JSON.parse(stale) as CacheEntry);
   return waitForLockRelease(conn);
 }
 

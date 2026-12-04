@@ -17,6 +17,7 @@ export function normalizeInstance(
   instance: CollectorInstance,
   conn: ActiveConnection,
   stale = false,
+  lastUpdated?: string,
 ): VmWithConnection {
   return {
     id: instance.id,
@@ -33,7 +34,7 @@ export function normalizeInstance(
     publicIp: instance.publicIp,
     launched: instance.launchedAt.slice(0, 10),
     connectionId: conn.connectionId,
-    ...(stale ? { stale: true } : {}),
+    ...(stale ? { stale: true, ...(lastUpdated ? { lastUpdated } : {}) } : {}),
     ...(instance.service ? { service: instance.service } : {}),
   };
 }

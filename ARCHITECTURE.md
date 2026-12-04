@@ -106,10 +106,10 @@ Sole owner of PostgreSQL and the sole Vault client.
 
 Sole owner of Redis; fans requests out to the 5 collectors and caches results.
 
-- `cache/lock.ts` — `fetchInstancesCached`: per-`(provider, connectionId)` Redis cache with a `SET NX PX` stampede lock (soft TTL 3 min, hard TTL 15 min, lock TTL 55s). A live-fetch failure by the lock winner falls back to the last-known-good cache entry (tagged with the error) rather than dropping that connection's VMs.
-- `fanout.ts` — `fanOutVms(connections, forceRefresh, onResult)`: fans out to all active connections in parallel and invokes `onResult` as each one settles — never waits for the slowest.
+- `cache/lock.ts` — `fetchInstancesCached`: per-`(provider, connectionId)` Redis cache with a `SET NX PX` stampede lock (soft TTL 3 min, hard TTL 24h, lock TTL 55s). A live-fetch failure by the lock winner falls back to the last-known-good cache entry (tagged with the error) rather than dropping that connection's VMs. A caller that loses the lock while an older entry is cached waits for the winner's result (`waitForNewerEntry`) instead of returning the old entry, so concurrent loads/refreshes all end up with the fresh data.
+- `fanout.ts` — `fanOutVms(connections, forceRefresh, onResult)`: fans out to all active connections in parallel and invokes `onResult` as each one settles — never waits for the slowest. Stale-while-revalidate on a non-forced load: a connection whose cache is past the soft TTL but still kept is first handed over as a `revalidating: true` result (the cached copy, shown immediately), then refetched, and the refetch's outcome follows as that connection's final result.
 - `normalize.ts` — maps a collector's raw `Instance` shape to the wire `Vm` type.
-- `routes/vms.ts` — `GET /vms`, `POST /vms/refresh`: streams NDJSON (`start` → one `connection` frame per connection, plus `ping` heartbeats → `done`).
+- `routes/vms.ts` — `GET /vms`, `POST /vms/refresh`: streams NDJSON (`start` → one `connection` frame per connection — two for a connection being revalidated, the first flagged `revalidating` — plus `ping` heartbeats → `done`).
 
 ### Provider Collectors (`backend/collectors/`) — a separate Go workspace
 
@@ -185,7 +185,7 @@ Every hop disables buffering end-to-end (`reply.hijack()` + `socket.setNoDelay(t
 
 ### Error taxonomy → UI
 
-A collector's `{error:{code,message}}` body carries one of `TIMEOUT` / `AUTH_FAILED` / `UPSTREAM_ERROR` all the way to the frontend via each `connection` frame's `error` field (`VmFetchError` in `shared-types`). `OutageBanner.tsx` renders a distinct message per code. If the Aggregator's cache still holds a valid (if stale) entry for a failing connection, that connection's last-known VMs are still returned (flagged via `Vm.stale`, rendered as a `StaleBadge`) rather than disappearing from the table.
+A collector's `{error:{code,message}}` body carries one of `TIMEOUT` / `AUTH_FAILED` / `UPSTREAM_ERROR` all the way to the frontend via each `connection` frame's `error` field (`VmFetchError` in `shared-types`). `OutageBanner.tsx` renders a distinct message per code. If the Aggregator's cache still holds a valid (if stale) entry for a failing connection, that connection's last-known VMs are still returned (flagged via `Vm.stale`, with `Vm.lastUpdated` giving the cached data's age, rendered as a `StaleBadge` whose tooltip shows that age) rather than disappearing from the table.
 
 ### Secret handling
 

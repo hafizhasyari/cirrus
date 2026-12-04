@@ -22,7 +22,12 @@ export function scopeFrame(frame: VmStreamFrame, req: FastifyRequest): VmStreamF
   if (frame.type !== 'connection') return frame;
   const vms = frame.vms as (Vm & { connectionId: string })[];
   const visible = req.user!.role === 'admin' || req.user!.connectionIds.includes(frame.connectionId);
-  return { ...frame, vms: visible ? vms.map(({ connectionId, ...vm }) => vm) : [], error: visible ? frame.error : undefined };
+  return {
+    ...frame,
+    vms: visible ? vms.map(({ connectionId, ...vm }) => vm) : [],
+    error: visible ? frame.error : undefined,
+    fetchedAt: visible ? frame.fetchedAt : undefined,
+  };
 }
 
 async function relay(req: FastifyRequest, reply: FastifyReply, path: '/vms' | '/vms/refresh') {

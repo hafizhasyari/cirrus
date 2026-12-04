@@ -272,6 +272,12 @@ export function useCirrusApp() {
         setVmProgress({ done: 0, total: frame.connectionIds.length });
       } else if (frame.type === 'connection') {
         setVmsByConnection((prev) => new Map(prev).set(frame.connectionId, frame.vms));
+        // A `revalidating` frame is an older cached copy shown while the
+        // connection is refetched; its final frame follows on this same
+        // stream. Only that final frame settles the connection's error state
+        // and counts toward progress, so "Refreshing X/Y" stays up until the
+        // refetched data has actually arrived.
+        if (frame.revalidating) return;
         setVmErrorsByConnection((prev) => {
           const next = new Map(prev);
           if (frame.error) next.set(frame.connectionId, frame.error);

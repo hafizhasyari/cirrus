@@ -12,6 +12,43 @@ const RBAC_URL = 'http://rbac.test.invalid';
 const AWS_COLLECTOR_URL = 'http://collector-aws.test.invalid';
 const realFetch = globalThis.fetch;
 
+function instance(id: string) {
+  return {
+    id,
+    name: `vm-${id}`,
+    region: 'us-east-1',
+    status: 'running',
+    instanceType: 't3.micro',
+    cpu: 2,
+    memoryGB: 4,
+    disks: [],
+    privateIp: '10.0.0.1',
+    launchedAt: new Date().toISOString(),
+  };
+}
+
+async function getFrames(): Promise<VmStreamFrame[]> {
+  const res = await realFetch(`${baseUrl}/vms`, { headers: { 'x-internal-secret': 'test-internal-shared-secret' } });
+  expect(res.status).toBe(200);
+  return (await res.text())
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as VmStreamFrame)
+    .filter((frame) => frame.type !== 'ping');
+}
+
+function connectionFrames(frames: VmStreamFrame[], connectionId: string) {
+  return frames.filter((f): f is Extract<VmStreamFrame, { type: 'connection' }> => f.type === 'connection' && f.connectionId === connectionId);
+}
+
+/** Seeds a cache entry fetched `ageMs` ago, as fetchInstancesCached would have written it. */
+async function seedCache(connectionId: string, ids: string[], ageMs: number) {
+  const { redis: redisClient } = await import('../src/cache/redisClient.js');
+  const fetchedAt = Date.now() - ageMs;
+  await redisClient.set(`inventory:aws:${connectionId}`, JSON.stringify({ instances: ids.map(instance), fetchedAt }), { PX: 60_000 });
+  return fetchedAt;
+}
+
 beforeAll(async () => {
   redis = await startRedis();
 
@@ -70,6 +107,13 @@ beforeAll(async () => {
       if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-slow-fail`) {
         await new Promise((resolve) => setTimeout(resolve, 300));
         return new Response(JSON.stringify({ error: { code: 'AUTH_FAILED', message: 'invalid credentials' } }), { status: 502 });
+      }
+      if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-slow-ok`) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return new Response(
+          JSON.stringify({ connectionId: 'conn-slow-ok', provider: 'aws', fetchedAt: new Date().toISOString(), instances: [instance('i-slow')] }),
+          { status: 200 },
+        );
       }
       if (url === `${AWS_COLLECTOR_URL}/instances?connectionId=conn-unauth`) {
         return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'missing or invalid X-Internal-Secret' } }), { status: 401 });
@@ -146,5 +190,60 @@ describe('fetchInstancesCached failure reporting', () => {
     const conn = { connectionId: 'conn-unauth', provider: 'aws', account: 'acct' } as const;
 
     await expect(fetchInstancesCached(conn, true)).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
+  });
+});
+
+describe('stale-while-revalidate', () => {
+  const TEN_MINUTES = 10 * 60 * 1000;
+
+  it('sends an older cached copy immediately, then the refetched data as the final frame', async () => {
+    await seedCache('conn-ok', ['i-old'], TEN_MINUTES);
+
+    const frames = connectionFrames(await getFrames(), 'conn-ok');
+
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({ revalidating: true, vms: [{ id: 'i-old' }] });
+    expect(frames[0].vms[0].stale).toBeUndefined();
+    expect(frames[1].revalidating).toBeUndefined();
+    expect(frames[1]).toMatchObject({ vms: [{ id: 'i-ok' }] });
+    expect(frames[1].error).toBeUndefined();
+  });
+
+  it('sends a single final frame when the cached copy is still fresh', async () => {
+    const frames = connectionFrames(await getFrames(), 'conn-ok');
+
+    expect(frames).toHaveLength(1);
+    expect(frames[0].revalidating).toBeUndefined();
+    expect(frames[0]).toMatchObject({ vms: [{ id: 'i-ok' }] });
+  });
+
+  it('keeps the cached copy, flagged stale with its age, when the refetch fails', async () => {
+    const fetchedAt = await seedCache('conn-fail', ['i-old'], TEN_MINUTES);
+
+    const frames = connectionFrames(await getFrames(), 'conn-fail');
+
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({ revalidating: true, vms: [{ id: 'i-old' }] });
+    expect(frames[1].revalidating).toBeUndefined();
+    expect(frames[1]).toMatchObject({
+      vms: [{ id: 'i-old', stale: true, lastUpdated: new Date(fetchedAt).toISOString() }],
+      error: { code: 'AUTH_FAILED' },
+      fetchedAt: new Date(fetchedAt).toISOString(),
+    });
+  });
+
+  it('makes a caller that lost the lock wait for the fresh data instead of returning the old copy', async () => {
+    const { fetchInstancesCached } = await import('../src/cache/lock.js');
+    const conn = { connectionId: 'conn-slow-ok', provider: 'aws', account: 'acct' } as const;
+    const oldFetchedAt = await seedCache('conn-slow-ok', ['i-old'], TEN_MINUTES);
+
+    const [a, b] = await Promise.all([fetchInstancesCached(conn, true), fetchInstancesCached(conn, true)]);
+
+    for (const entry of [a, b]) {
+      expect(entry.error).toBeUndefined();
+      expect(entry.fetchedAt).toBeGreaterThan(oldFetchedAt);
+      expect(entry.instances.map((i) => i.id)).toEqual(['i-slow']);
+    }
+    expect(a.fetchedAt).toBe(b.fetchedAt);
   });
 });

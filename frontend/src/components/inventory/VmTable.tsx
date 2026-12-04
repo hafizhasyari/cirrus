@@ -102,7 +102,7 @@ export function VmTable({
                     <StatusDot color={vm.statusColor} />
                     {vm.statusLabel}
                   </div>
-                  {vm.stale && <StaleBadge />}
+                  {vm.stale && <StaleBadge lastUpdated={vm.lastUpdated} />}
                 </div>
               </td>
               <td className="td font-mono">{vm.type}</td>

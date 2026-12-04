@@ -4,6 +4,19 @@ All notable changes to Cirrus are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versioning follows
 the lockstep scheme described in `CLAUDE.md`'s "Versioning" section.
 
+## [Unreleased]
+
+### Changed
+- Inventory now renders instantly on every visit within 24 hours of the
+  last fetch: a connection's cached VMs are shown right away and refreshed
+  live in the same load, rows updating in place as each provider answers
+  ("Refreshing X/Y connections…" stays up until then). Previously any visit
+  more than 3 minutes after the last fetch waited on every provider again.
+  Cached inventory is now kept for 24 hours instead of 15 minutes.
+- The "Stale" badge's tooltip now says how old the data shown is.
+- Two people loading or refreshing at the same moment now both get the
+  refetched data; the second one used to silently keep the older copy.
+
 ## [1.2.0] - 2026-12-03
 
 ### Upgrade notes
