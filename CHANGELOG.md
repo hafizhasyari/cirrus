@@ -4,7 +4,11 @@ All notable changes to Cirrus are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versioning follows
 the lockstep scheme described in `CLAUDE.md`'s "Versioning" section.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-04
+
+### Upgrade notes
+- Drop-in upgrade from 1.2.0: no database or volume migration. Pull the
+  new images and restart; existing cached inventory in Redis stays usable.
 
 ### Changed
 - Inventory now renders instantly on every visit within 24 hours of the
@@ -16,6 +20,17 @@ the lockstep scheme described in `CLAUDE.md`'s "Versioning" section.
 - The "Stale" badge's tooltip now says how old the data shown is.
 - Two people loading or refreshing at the same moment now both get the
   refetched data; the second one used to silently keep the older copy.
+- Dependency updates: the AWS SDK for Go (AWS collector), `jose` and
+  `oxlint`.
+
+### Fixed
+- Clicking Refresh several times in quick succession no longer starts
+  parallel refreshes, which made the progress counter overshoot (e.g.
+  "16/12").
+- A dismissed outage banner no longer reappears on every inventory update;
+  it only comes back when the set of failing connections changes.
+- Retrying a failed Connections or Users load no longer flashes the empty
+  state before the data or the error shows up.
 
 ## [1.2.0] - 2026-12-03
 
