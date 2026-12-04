@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { FilterDropdown } from './FilterDropdown';
 import { OutageBanner } from './OutageBanner';
 import { SkeletonRows } from './SkeletonRows';
@@ -104,8 +104,17 @@ export function InventoryScreen({ app }: { app: CirrusApp }) {
     isLoadingVms, detailVmId, sortColumn, sortDirection, toggleSort,
   } = app;
 
-  const [outageDismissed, setOutageDismissed] = useState(false);
-  useEffect(() => setOutageDismissed(false), [vmErrors]);
+  // Dismissing the outage banner hides it for the set of failures it was
+  // showing; a different set (a new connection failing, or a different
+  // code) brings it back. Keyed on content rather than reset whenever
+  // `vmErrors` changes identity — that happens on every stream frame, which
+  // made a dismissed banner pop back up mid-load with nothing new in it.
+  const errorsKey = useMemo(
+    () => vmErrors.map((e) => `${e.connectionId}:${e.code}`).sort().join('|'),
+    [vmErrors],
+  );
+  const [dismissedErrorsKey, setDismissedErrorsKey] = useState<string | null>(null);
+  const outageDismissed = dismissedErrorsKey === errorsKey;
 
   const providerMap = useMemo(() => {
     const m: Record<string, (typeof providers)[number]> = {};
@@ -349,7 +358,7 @@ export function InventoryScreen({ app }: { app: CirrusApp }) {
           errors={vmErrors}
           anyLive={vms.some((v) => !v.stale)}
           isAdmin={app.currentUser?.role === 'admin'}
-          onDismiss={() => setOutageDismissed(true)}
+          onDismiss={() => setDismissedErrorsKey(errorsKey)}
         />
       )}
 

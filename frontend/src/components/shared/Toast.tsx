@@ -1,26 +1,37 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type ToastData = { message: string; variant?: 'success' | 'error' } | null;
 
 export function Toast({ toast }: { toast: ToastData }) {
-  const [phase, setPhase] = useState<'entering' | 'exiting' | null>(null);
+  // `content` outlives `toast` by the 200ms exit animation, so a cleared
+  // toast slides out instead of vanishing. Both state updates below follow
+  // React's "storing information from previous renders" pattern — adjusted
+  // during render when the prop changes, not in an effect.
   const [content, setContent] = useState<{ message: string; variant: 'success' | 'error' } | null>(null);
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
-
-  useEffect(() => {
+  const [exiting, setExiting] = useState(false);
+  const [prevToast, setPrevToast] = useState<ToastData>(null);
+  if (toast !== prevToast) {
+    setPrevToast(toast);
     if (toast) {
       setContent({ message: toast.message, variant: toast.variant ?? 'success' });
-      setPhase('entering');
-      return;
+      setExiting(false);
+    } else if (content) {
+      setExiting(true);
     }
-    if (phaseRef.current === null) return;
-    setPhase('exiting');
-    const timer = setTimeout(() => setPhase(null), 200);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  }
 
-  if (phase === null || !content) return null;
+  // Unmounts once the exit animation has played.
+  useEffect(() => {
+    if (!exiting) return;
+    const timer = setTimeout(() => {
+      setContent(null);
+      setExiting(false);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [exiting]);
+
+  if (!content) return null;
+  const phase = exiting ? 'exiting' : 'entering';
 
   const isError = content.variant === 'error';
 

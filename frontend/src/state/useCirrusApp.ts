@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   NetworkError,
@@ -59,12 +59,17 @@ function getInitialTheme(): Theme {
   return stored === 'light' || stored === 'dark' ? stored : 'light';
 }
 
-/** Keeps a ref in sync with the latest value of state on every render, so
- * async callbacks captured at click time can read the current value
- * instead of the value from the render they were created in. */
+/** Keeps a ref in sync with the latest value of state after every render,
+ * so async callbacks captured at click time can read the current value
+ * instead of the value from the render they were created in. Written in a
+ * layout effect rather than during render (render must stay pure); it runs
+ * right after commit, before any event handler can fire, so callbacks never
+ * see an older value than before. Never read these refs during render. */
 function useLatestRef<T>(value: T) {
   const ref = useRef(value);
-  ref.current = value;
+  useLayoutEffect(() => {
+    ref.current = value;
+  });
   return ref;
 }
 
@@ -142,7 +147,9 @@ export function useCirrusApp() {
   // instead of the whole list flipping at once when everything is done.
   const [vmsByConnection, setVmsByConnection] = useState<Map<string, Vm[]>>(new Map());
   const [vmErrorsByConnection, setVmErrorsByConnection] = useState<Map<string, VmFetchError>>(new Map());
-  const [vmProgress, setVmProgress] = useState<{ done: number; total: number } | null>(null);
+  // Non-null while a VM stream is in flight. Starts at 0/0 for the same
+  // reason isLoadingVms starts true: the bootstrap load begins on mount.
+  const [vmProgress, setVmProgress] = useState<{ done: number; total: number } | null>({ done: 0, total: 0 });
   const vms = useMemo(() => Array.from(vmsByConnection.values()).flat(), [vmsByConnection]);
   const vmErrors = useMemo(() => Array.from(vmErrorsByConnection.values()), [vmErrorsByConnection]);
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -151,7 +158,10 @@ export function useCirrusApp() {
   const [users, setUsers] = useState<User[]>([]);
   const [usersError, setUsersError] = useState<string | null>(null);
   const [usersLoading, setUsersLoading] = useState(true);
-  const [isLoadingVms, setIsLoadingVms] = useState(false);
+  // Starts true: the bootstrap effect below begins loading as soon as a
+  // session exists, and every sign-in is a full page load (see
+  // goToInventoryFromLogin), so this initial value is the reset.
+  const [isLoadingVms, setIsLoadingVms] = useState(true);
   const [vmsLoadError, setVmsLoadError] = useState<string | null>(null);
 
   // VM detail drawer
@@ -260,8 +270,8 @@ export function useCirrusApp() {
   // actually includes — `connection` frames for out-of-scope connections
   // still arrive (so the OutageBanner keeps seeing their `error`), and
   // without this guard `done` would overshoot a Viewer's smaller `total`.
+  // Callers mark the stream as in flight (vmProgress 0/0) before calling.
   const consumeVmStream = useCallback(async (streamFn: (onFrame: (f: VmStreamFrame) => void) => Promise<void>) => {
-    setVmProgress({ done: 0, total: 0 });
     let tracked = new Set<string>();
     let streamError: Extract<VmStreamFrame, { type: 'error' }> | null = null;
     await streamFn((frame) => {
@@ -306,11 +316,16 @@ export function useCirrusApp() {
   }, []);
 
   // Extracted from the bootstrap effect below so a "Retry" action can
-  // re-run the same load on demand, not just once at mount.
+  // re-run the same load on demand, not just once at mount. A previous
+  // error is cleared on success rather than up front, so Retry keeps the
+  // error message up until the new result is in instead of flashing the
+  // empty state while the request is in flight.
   const loadConnections = useCallback(() => {
-    setConnectionsError(null);
     return getConnections()
-      .then((data) => setConnections(data))
+      .then((data) => {
+        setConnections(data);
+        setConnectionsError(null);
+      })
       .catch((err) => {
         const msg = errorMessage(err, 'Failed to load connections');
         setConnectionsError(msg);
@@ -320,9 +335,11 @@ export function useCirrusApp() {
   }, [showToast]);
 
   const loadUsers = useCallback(() => {
-    setUsersError(null);
     return getUsers()
-      .then((data) => setUsers(data))
+      .then((data) => {
+        setUsers(data);
+        setUsersError(null);
+      })
       .catch((err) => {
         const msg = errorMessage(err, 'Failed to load users');
         setUsersError(msg);
@@ -351,8 +368,6 @@ export function useCirrusApp() {
     // fire two overlapping /api/vms streams racing on the same state — an
     // AbortController lets the cleanup below cancel a stale run.
     const vmsAbort = new AbortController();
-    setIsLoadingVms(true);
-    setVmsLoadError(null);
     consumeVmStream((onFrame) => getVmsStream(onFrame, vmsAbort.signal))
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -364,7 +379,11 @@ export function useCirrusApp() {
         // empty state's Retry silently did nothing.
         setVmProgress(null);
       })
-      .finally(() => setIsLoadingVms(false));
+      .finally(() => {
+        // An aborted run (StrictMode's discarded first pass) must not clear
+        // the loading flag the run that replaced it still needs.
+        if (!vmsAbort.signal.aborted) setIsLoadingVms(false);
+      });
 
     loadConnections();
     if (currentUser.role === 'admin') {
@@ -388,8 +407,9 @@ export function useCirrusApp() {
     setCurrentUser(null);
     setVmsByConnection(new Map());
     setVmErrorsByConnection(new Map());
-    setVmProgress(null);
+    setVmProgress({ done: 0, total: 0 });
     setVmsLoadError(null);
+    setIsLoadingVms(true);
     setConnections([]);
     setConnectionsError(null);
     setUsers([]);
@@ -506,6 +526,7 @@ export function useCirrusApp() {
 
   const refreshInventory = useCallback(async () => {
     if (vmProgress) return; // a stream is already in flight — ignore re-entrant clicks
+    setVmProgress({ done: 0, total: 0 });
     setIsLoadingVms(true);
     setVmsLoadError(null);
     try {
