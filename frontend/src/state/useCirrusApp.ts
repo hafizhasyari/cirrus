@@ -524,8 +524,15 @@ export function useCirrusApp() {
   const unselectAllAccounts = useCallback(() => setFilterAccounts([]), []);
   const unselectAllRegions = useCallback(() => setFilterRegions([]), []);
 
+  // `vmProgress` alone can't stop a second click: it is read from the last
+  // render, so two clicks landing before React re-renders both saw null and
+  // started two overlapping streams (progress then overshot, e.g. 16/12).
+  // The ref flips synchronously on the first click. `vmProgress` still
+  // covers the bootstrap stream, which doesn't go through here.
+  const refreshInFlightRef = useRef(false);
   const refreshInventory = useCallback(async () => {
-    if (vmProgress) return; // a stream is already in flight — ignore re-entrant clicks
+    if (vmProgress || refreshInFlightRef.current) return; // a stream is already in flight — ignore re-entrant clicks
+    refreshInFlightRef.current = true;
     setVmProgress({ done: 0, total: 0 });
     setIsLoadingVms(true);
     setVmsLoadError(null);
@@ -538,6 +545,7 @@ export function useCirrusApp() {
       showToast(msg, 'error');
       setVmProgress(null);
     } finally {
+      refreshInFlightRef.current = false;
       setIsLoadingVms(false);
     }
   }, [consumeVmStream, vmProgress, showToast]);
