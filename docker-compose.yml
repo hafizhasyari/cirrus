@@ -169,7 +169,7 @@ services:
   # backup/vault-entrypoint.sh for the full design/restore notes and why
   # vault-init (the unseal keys/root token) is deliberately NOT included.
   vault-backup:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: unless-stopped
     logging: *default-logging
     deploy:
