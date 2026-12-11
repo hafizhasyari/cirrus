@@ -5,12 +5,12 @@ go 1.26.0
 require (
 	cirrus/collectorkit v0.0.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/config v1.33.24
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.6
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.352.0
 	github.com/aws/aws-sdk-go-v2/service/lightsail v1.72.3
-	github.com/aws/aws-sdk-go-v2/service/sts v1.53.3
-	github.com/aws/smithy-go v1.28.12
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
+	github.com/aws/smithy-go v1.28.13
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0
 )
