@@ -544,7 +544,7 @@ services:
   # postgres/redis/vault, since this is an admin observability tool, not
   # something meant to be Traefik-routed or publicly reachable.
   prometheus:
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     restart: unless-stopped
     logging: *default-logging
     deploy:
